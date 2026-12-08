@@ -10,7 +10,9 @@
 
 import {
   StudioApi,
+  apiRequest,
   escHtml,
+  formatTimeAgo,
   showToast,
   openModal,
   closeModal,
@@ -21,6 +23,67 @@ const RISK_META = {
   medium: { label: '中风险变更', badge: 'badge--warn' },
   low: { label: '常规变更', badge: 'badge--info' },
 };
+
+const OP_STATUS_META = {
+  applied: { label: '已执行生效', badge: 'badge--success' },
+  undone: { label: '已原样撤销', badge: 'badge--warn' },
+  preview: { label: '仅预演未执行', badge: 'badge--neutral' },
+  failed: { label: '执行失败', badge: 'badge--danger' },
+};
+
+function computePriceDeltaMeta(d) {
+  if (!d || typeof d !== 'object') {
+    return { isPriceChange: false, isPriceAnomaly: false, dropPct: null, changePct: null };
+  }
+  const hasFenPair = d.before && d.after
+    && d.before.minRetailPriceFen !== undefined
+    && d.after.minRetailPriceFen !== undefined;
+  const isPriceChange = d.action === 'update_price' || hasFenPair;
+  if (!isPriceChange) {
+    return {
+      isPriceChange: false,
+      isPriceAnomaly: Boolean(d.priceAnomaly),
+      dropPct: null,
+      changePct: null,
+    };
+  }
+  const oldFen = Number(d.before?.minRetailPriceFen);
+  const newFen = Number(d.after?.minRetailPriceFen);
+  let dropPct = null;
+  let changePct = null;
+
+  if (typeof d.dropPct === 'number' && Number.isFinite(d.dropPct)) {
+    dropPct = Math.round(d.dropPct);
+  } else if (typeof d.priceDropPct === 'number' && Number.isFinite(d.priceDropPct)) {
+    dropPct = Math.round(d.priceDropPct);
+  } else if (typeof d.dropRatio === 'number' && Number.isFinite(d.dropRatio)) {
+    dropPct = Math.round(d.dropRatio * 100);
+  } else if (Number.isFinite(oldFen) && oldFen > 0 && Number.isFinite(newFen)) {
+    dropPct = Math.round(((oldFen - newFen) / oldFen) * 100);
+  }
+
+  if (Number.isFinite(oldFen) && oldFen > 0 && Number.isFinite(newFen)) {
+    changePct = Math.round(((newFen - oldFen) / oldFen) * 100);
+  } else if (dropPct !== null) {
+    changePct = -dropPct;
+  }
+
+  const isPriceAnomaly = Boolean(
+    d.priceAnomaly
+    || (dropPct !== null && dropPct >= 30)
+    || (changePct !== null && Math.abs(changePct) >= 50),
+  );
+
+  return { isPriceChange, isPriceAnomaly, dropPct, changePct };
+}
+
+function formatClockTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
 
 function formatDiffStateValue(obj) {
   if (!obj || typeof obj !== 'object') return String(obj ?? '—');
@@ -158,11 +221,38 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
     const diffs = Array.isArray(preview.diffs) ? preview.diffs : [];
     const riskInfo = RISK_META[preview.riskLevel] || RISK_META.medium;
     const unmatched = Array.isArray(preview.unmatchedClauses) ? preview.unmatchedClauses : [];
+    const enrichedDiffs = diffs.map((d) => ({ diff: d, delta: computePriceDeltaMeta(d) }));
+    const hasPriceAnomaly = enrichedDiffs.some((x) => x.diff.priceAnomaly === true || x.delta.isPriceAnomaly);
+    const hasHighRisk = preview.riskLevel === 'high' || enrichedDiffs.some((x) => x.diff.riskLevel === 'high');
+    const maxDropPct = enrichedDiffs.reduce((max, x) => {
+      if (x.delta.dropPct !== null && x.delta.dropPct > max) return x.delta.dropPct;
+      return max;
+    }, 0);
+    const showHighRiskBanner = hasPriceAnomaly || hasHighRisk;
 
     const panel = openModal({
       title: '🛡️ 语音管店 · 红色边界 Diff 安全确认卡',
       variant: 'danger',
       bodyHtml: `
+        ${showHighRiskBanner ? `
+          <div class="voice-high-risk-banner" role="alert" style="margin-bottom:14px;padding:12px 14px;border-radius:12px;background:#FFF1F0;border:2px solid var(--danger,#B83A2D);color:var(--danger,#B83A2D);font-size:13.5px;line-height:1.55;">
+            <div style="font-weight:800;font-size:14.5px;margin-bottom:4px;">
+              🚨 检测到高危或超大幅度调价（疑似少听零），请务必逐项核对金额后再确认！
+            </div>
+            ${maxDropPct > 0 ? `
+              <div style="font-size:12.5px;font-weight:700;">
+                本次最高单品降幅达
+                <span style="display:inline-block;padding:1px 8px;border-radius:999px;background:var(--danger,#B83A2D);color:#FFFFFF;font-weight:800;margin:0 3px;">↓ 降幅 ${maxDropPct}%</span>
+                ，请确认是否为真实促销价而非语音漏听“零”。
+              </div>
+            ` : `
+              <div style="font-size:12.5px;font-weight:600;opacity:0.92;">
+                本次指令包含全店价格策略或大额/批量高危改动，请仔细复核下方变更明细后再点击确认执行。
+              </div>
+            `}
+          </div>
+        ` : ''}
+
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
           <span class="badge ${riskInfo.badge}">${riskInfo.label}</span>
           <span style="font-size:12.5px;color:var(--danger);font-weight:700;">尚未写入数据库 · 确认后支持 30 秒一键撤销</span>
@@ -172,19 +262,32 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
           <strong>老板原话：</strong>“${escHtml(preview.rawCommand)}”
         </div>
 
-        ${diffs.length === 0
+        ${enrichedDiffs.length === 0
           ? `<div class="form-alert">
                未能匹配到可执行的商品或店铺配置项。请尝试包含具体款式名（如“把云朵沙发改成 4980”）或“把全店价格隐藏改为到店询价”、“把 AI 试摆先关掉”。
              </div>`
-          : diffs.map((d) => {
-              const dRisk = RISK_META[d.riskLevel] || RISK_META.medium;
+          : enrichedDiffs.map(({ diff: d, delta }) => {
+              const isCardHighRisk = d.riskLevel === 'high' || d.priceAnomaly === true || delta.isPriceAnomaly;
+              const dRisk = RISK_META[isCardHighRisk ? 'high' : (d.riskLevel || 'medium')] || RISK_META.medium;
+              const dropBadgeHtml = delta.dropPct !== null && delta.dropPct > 0
+                ? `<span class="badge badge--danger" style="font-weight:800;">↓ 降幅 ${delta.dropPct}%${(d.priceAnomaly || delta.isPriceAnomaly) ? ' · 疑似少听零' : ''}</span>`
+                : (delta.changePct !== null && delta.changePct > 0
+                  ? `<span class="badge ${delta.isPriceAnomaly ? 'badge--danger' : 'badge--warn'}" style="font-weight:700;">↑ 涨幅 +${delta.changePct}%</span>`
+                  : '');
+              const cardBorderStyle = isCardHighRisk
+                ? 'border:2px solid var(--danger,#B83A2D);background:#FFFBFB;'
+                : '';
+              const anomalyNote = d.anomalyReason || d.warning || ((d.priceAnomaly || delta.isPriceAnomaly) && delta.dropPct > 0
+                ? `⚠️ 价格骤降 ${delta.dropPct}%（疑似少听一位零），请重点复核最终金额！`
+                : '');
               return `
-                <div class="diff-card">
-                  <div class="diff-card__head">
+                <div class="diff-card" style="${cardBorderStyle}">
+                  <div class="diff-card__head" style="flex-wrap:wrap;">
                     <strong style="font-size:15px;">${escHtml(d.targetName)}</strong>
-                    <div style="display:flex;gap:5px;align-items:center;">
+                    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                      ${dropBadgeHtml}
                       <span class="badge badge--neutral">${escHtml(d.actionLabel || d.action)}</span>
-                      <span class="badge ${dRisk.badge}">${d.riskLevel === 'high' ? '高风险' : (d.riskLevel === 'low' ? '低风险' : '中风险')}</span>
+                      <span class="badge ${dRisk.badge}">${isCardHighRisk ? '高风险' : (d.riskLevel === 'low' ? '低风险' : '中风险')}</span>
                     </div>
                   </div>
                   <div class="diff-compare">
@@ -194,10 +297,11 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
                     </div>
                     <div class="diff-arrow">──▶</div>
                     <div class="diff-after">
-                      <div style="font-size:11px;opacity:0.8;">变更后</div>
+                      <div style="font-size:11px;opacity:0.8;">变更后${delta.dropPct !== null && delta.dropPct > 0 ? `（降幅 -${delta.dropPct}%）` : ''}</div>
                       ${escHtml(formatDiffStateValue(d.after))}
                     </div>
                   </div>
+                  ${anomalyNote ? `<div style="margin-top:8px;padding:6px 10px;border-radius:8px;background:var(--danger-bg,#FFF1F0);color:var(--danger,#B83A2D);font-size:12.5px;font-weight:700;">${escHtml(anomalyNote)}</div>` : ''}
                   ${d.summary ? `<div style="margin-top:8px;font-size:12.5px;color:var(--gray);">${escHtml(d.summary)}</div>` : ''}
                 </div>
               `;
@@ -213,7 +317,7 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
       footerHtml: `
         <button type="button" class="btn btn--outline" data-modal-close>取消放弃</button>
         <button type="button" class="btn btn--danger" id="voice-diff-apply-btn" ${diffs.length === 0 ? 'disabled' : ''}>
-          ✅ 确认执行（${diffs.length} 项变更）
+          ${showHighRiskBanner ? `⚠️ 我已逐项核对金额 · 确认执行（${diffs.length} 项）` : `✅ 确认执行（${diffs.length} 项变更）`}
         </button>
       `,
     });
@@ -237,9 +341,140 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
       } catch (err) {
         showToast(err.message || '执行变更失败', 'error');
         applyBtn.disabled = false;
-        applyBtn.textContent = `✅ 确认执行（${diffs.length} 项变更）`;
+        applyBtn.textContent = showHighRiskBanner
+          ? `⚠️ 我已逐项核对金额 · 确认执行（${diffs.length} 项）`
+          : `✅ 确认执行（${diffs.length} 项变更）`;
       }
     });
+  }
+
+  async function fetchVoiceHistory(limit = 20) {
+    if (typeof StudioApi.getVoiceAdminHistory === 'function') {
+      const res = await StudioApi.getVoiceAdminHistory(limit);
+      return Array.isArray(res) ? res : (res?.ops || res?.history || res?.items || []);
+    }
+    const res = await apiRequest(`/api/studio/voice-admin/history?limit=${encodeURIComponent(limit)}`);
+    const payload = res?.data || res || {};
+    return Array.isArray(payload) ? payload : (payload.ops || payload.history || payload.items || []);
+  }
+
+  async function openVoiceHistoryModal() {
+    const panel = openModal({
+      title: '📜 语音管店 · 最近 20 条审计记录',
+      bodyHtml: `<div style="padding:26px 12px;text-align:center;color:var(--gray);font-size:13.5px;">正在加载语音管店审计记录…</div>`,
+      footerHtml: `
+        <button type="button" class="btn btn--outline" id="voice-history-refresh-btn">刷新</button>
+        <button type="button" class="btn btn--primary" data-modal-close>关闭</button>
+      `,
+    });
+    if (!panel) return;
+
+    const bodyEl = panel.querySelector('.modal-body');
+    const refreshBtn = panel.querySelector('#voice-history-refresh-btn');
+
+    const loadAndPaint = async () => {
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (bodyEl) {
+        bodyEl.innerHTML = `<div style="padding:26px 12px;text-align:center;color:var(--gray);font-size:13.5px;">正在拉取最近 20 条审计记录…</div>`;
+      }
+      try {
+        const ops = (await fetchVoiceHistory(20)).slice(0, 20);
+        if (!bodyEl) return;
+        if (!ops.length) {
+          bodyEl.innerHTML = `
+            <div style="padding:28px 16px;text-align:center;color:var(--gray);font-size:13.5px;line-height:1.7;">
+              暂无语音管店执行或撤销记录。<br/>
+              说出或点击底部指令芯片后，每次预演、确认生效与 30 秒撤销都会自动记录在此。
+            </div>
+          `;
+          return;
+        }
+        bodyEl.innerHTML = ops.map((op) => {
+          const st = OP_STATUS_META[op.status] || { label: op.status || '未知', badge: 'badge--neutral' };
+          const diffs = Array.isArray(op.diffs) ? op.diffs : [];
+          const opId = op.opId || op.id || '';
+          const timeRef = op.appliedAt || op.createdAt || '';
+          const canUndoNow = op.status === 'applied'
+            && op.undoDeadline
+            && new Date(op.undoDeadline).getTime() > Date.now();
+          const remainSec = canUndoNow
+            ? Math.max(1, Math.ceil((new Date(op.undoDeadline).getTime() - Date.now()) / 1000))
+            : 0;
+
+          return `
+            <div class="diff-card" style="border-color:rgba(44,44,44,0.12);margin-bottom:10px;">
+              <div class="diff-card__head" style="flex-wrap:wrap;margin-bottom:6px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="badge ${st.badge}">${escHtml(st.label)}</span>
+                  <span style="font-size:12px;color:var(--gray);">${escHtml(formatTimeAgo(timeRef))} · ${escHtml(formatClockTime(timeRef))}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  ${canUndoNow ? `<button type="button" class="btn btn--danger" data-history-undo="${escHtml(opId)}" style="min-height:30px;padding:3px 10px;font-size:12px;">撤销 (${remainSec}s)</button>` : ''}
+                  <span style="font-size:11px;color:var(--gray);font-family:monospace;">#${escHtml(String(opId).slice(-6))}</span>
+                </div>
+              </div>
+              <div style="font-size:13.5px;font-weight:600;color:var(--charcoal);margin-bottom:${diffs.length ? '8px' : '0'};">
+                “${escHtml(op.rawCommand || '（无原话记录）')}”
+              </div>
+              ${diffs.length ? `
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  ${diffs.map((d) => {
+                    const delta = computePriceDeltaMeta(d);
+                    const pctTag = delta.dropPct !== null && delta.dropPct > 0
+                      ? `<span class="badge badge--danger" style="font-size:11px;">↓${delta.dropPct}%</span>`
+                      : '';
+                    return `
+                      <div style="padding:7px 9px;border-radius:9px;background:var(--cream,#F5F2EE);font-size:12.5px;line-height:1.5;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                          <strong>${escHtml(d.targetName || d.targetId || '店铺配置')}</strong>
+                          <div style="display:flex;gap:4px;align-items:center;">
+                            ${pctTag}
+                            <span class="badge badge--neutral" style="font-size:11px;">${escHtml(d.actionLabel || d.action || '')}</span>
+                          </div>
+                        </div>
+                        <div style="margin-top:3px;color:var(--gray);">
+                          <span style="text-decoration:line-through;opacity:0.8;">${escHtml(formatDiffStateValue(d.before))}</span>
+                          <span style="color:var(--danger);font-weight:700;margin:0 5px;">→</span>
+                          <span style="color:var(--charcoal);font-weight:600;">${escHtml(formatDiffStateValue(d.after))}</span>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              ` : `<div style="font-size:12px;color:var(--gray);">无可执行变更项</div>`}
+            </div>
+          `;
+        }).join('');
+
+        bodyEl.querySelectorAll('[data-history-undo]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const targetOpId = btn.dataset.historyUndo;
+            if (!targetOpId) return;
+            btn.disabled = true;
+            btn.textContent = '撤销中…';
+            try {
+              await StudioApi.undoVoiceAdmin(targetOpId);
+              clearUndoToast();
+              showToast('↩️ 已原样撤销该条管店操作！', 'success', 3000);
+              if (typeof onMutated === 'function') await onMutated();
+              await loadAndPaint();
+            } catch (err) {
+              showToast(err.message || '撤销失败或已超过 30 秒有效期', 'error');
+              await loadAndPaint();
+            }
+          });
+        });
+      } catch (err) {
+        if (bodyEl) {
+          bodyEl.innerHTML = `<div class="form-alert">历史审计记录加载失败：${escHtml(err.message || '网络异常')}</div>`;
+        }
+      } finally {
+        if (refreshBtn) refreshBtn.disabled = false;
+      }
+    };
+
+    refreshBtn?.addEventListener('click', loadAndPaint);
+    await loadAndPaint();
   }
 
   async function submitPreview(rawCommand) {
@@ -342,6 +577,9 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
           <button type="button" class="voice-chips-toggle" id="voice-toggle-chips-btn" title="展开/收起演示指令">
             ${state.chipsExpanded ? '收起' : '示例'}
           </button>
+          <button type="button" class="voice-chips-toggle" id="voice-history-btn" title="查看最近 20 条语音管店历史审计记录" aria-label="语音管店历史记录">
+            历史
+          </button>
           <button type="button" class="voice-send-btn" id="voice-preview-btn" ${state.busy ? 'disabled' : ''}>
             ${state.busy ? '解析…' : '核对改店'}
           </button>
@@ -358,6 +596,7 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
       state.chipsExpanded = !state.chipsExpanded;
       render();
     });
+    mountEl.querySelector('#voice-history-btn')?.addEventListener('click', openVoiceHistoryModal);
 
     const inp = mountEl.querySelector('#voice-cmd-input');
     inp?.addEventListener('input', (e) => {
@@ -387,6 +626,7 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
   return {
     render,
     submitPreview,
+    openVoiceHistoryModal,
     clearUndoToast,
   };
 }

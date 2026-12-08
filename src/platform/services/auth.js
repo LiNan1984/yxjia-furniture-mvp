@@ -5,7 +5,7 @@
  * - 密码使用 Node 内置 crypto.scryptSync + 16 字节随机盐 + timingSafeEqual 校验
  * - 彻底废除无鉴权按手机号裸查：访客预约/方案查询强制使用 HMAC-SHA256 签名短回执票据
  * - 短信 OTP 使用 crypto.randomInt 生成 6 位随机码写入 sms_codes（5 分钟过期、一次性消费）
- * - 支持 Authorization: Bearer <token> 与 HttpOnly Cookie pf_session 双通道会话解析
+ * - 支持 Authorization: Bearer <token> 与分 Scope HttpOnly Cookie（pf_cust_session / pf_studio_session / pf_ops_session，兼容兜底 pf_session）双通道会话解析
  */
 
 import crypto from 'node:crypto';
@@ -13,17 +13,25 @@ import { getDb } from '../db/sqlite.js';
 
 const SCRYPT_KEYLEN = 64;
 const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_RATE_LIMIT_MS = 30 * 1000;
 const DEFAULT_SCOPE_TTL_HOURS = {
   customer: 24 * 30,
   studio: 24 * 7,
   ops: 12,
 };
 
-// 从环境变量获取签名密钥；未设置时在进程生命周期内派生稳定本机回退密钥（生产环境应设置 PLATFORM_RECEIPT_SECRET）
-const FALLBACK_RUNTIME_SECRET = crypto
-  .createHash('sha256')
-  .update(`yxjia-platform-receipt:${process.cwd()}:${process.env.USER || 'local'}`)
-  .digest('hex');
+export const SESSION_COOKIE_NAMES = Object.freeze({
+  customer: 'pf_cust_session',
+  studio: 'pf_studio_session',
+  ops: 'pf_ops_session',
+});
+
+export function getSessionCookieName(scope) {
+  return SESSION_COOKIE_NAMES[scope] || 'pf_session';
+}
+
+// 从环境变量获取签名密钥；未设置时在进程启动时生成一次性 256-bit 随机回退密钥（生产环境应配置持久化 PLATFORM_RECEIPT_SECRET）
+const FALLBACK_RUNTIME_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getReceiptSecret() {
   return process.env.PLATFORM_RECEIPT_SECRET || process.env.SESSION_SECRET || FALLBACK_RUNTIME_SECRET;
@@ -82,8 +90,31 @@ export async function sendOtpCode(phone, purpose = 'login') {
   }
 
   const db = getDb();
-  const code = String(crypto.randomInt(100000, 1000000));
   const now = new Date();
+
+  // 生产环境防短信轰炸：同一手机号 30 秒内禁止重复发送
+  if (process.env.NODE_ENV === 'production') {
+    const recent = db.prepare(`
+      SELECT created_at
+      FROM sms_codes
+      WHERE phone = ?
+      ORDER BY id DESC
+      LIMIT 1
+    `).get(cleanPhone);
+    if (recent && recent.created_at) {
+      const elapsedMs = now.getTime() - new Date(recent.created_at).getTime();
+      if (Number.isFinite(elapsedMs) && elapsedMs >= 0 && elapsedMs < OTP_RATE_LIMIT_MS) {
+        const waitSec = Math.max(1, Math.ceil((OTP_RATE_LIMIT_MS - elapsedMs) / 1000));
+        const err = new Error(`验证码发送过于频繁，请 ${waitSec} 秒后再试`);
+        err.status = 429;
+        err.code = 'OTP_RATE_LIMITED';
+        err.retryAfterSec = waitSec;
+        throw err;
+      }
+    }
+  }
+
+  const code = String(crypto.randomInt(100000, 1000000));
   const expiresAt = new Date(now.getTime() + OTP_TTL_MS).toISOString();
 
   db.prepare(`
@@ -166,7 +197,10 @@ export function verifyOtpCode(phone, code, purpose = 'login') {
     return { ok: false, reason: 'CODE_MISMATCH' };
   }
 
-  db.prepare('UPDATE sms_codes SET used = 1 WHERE id = ?').run(row.id);
+  const upd = db.prepare('UPDATE sms_codes SET used = 1 WHERE id = ? AND used = 0').run(row.id);
+  if (upd.changes !== 1) {
+    return { ok: false, reason: 'CODE_ALREADY_USED' };
+  }
   return { ok: true };
 }
 
@@ -221,7 +255,22 @@ function parseCookieHeader(cookieHeader) {
   return result;
 }
 
-export function extractSessionToken(req) {
+function normalizeScope(input) {
+  if (!input) return null;
+  const s = typeof input === 'string' ? input : (input.expectedScope || input.scope || '');
+  return SESSION_COOKIE_NAMES[s] ? s : null;
+}
+
+function collectRequestCookies(req) {
+  const headers = req.headers || {};
+  const parsed = parseCookieHeader(headers.cookie || headers.Cookie || '');
+  if (req.cookies && typeof req.cookies === 'object') {
+    return { ...parsed, ...req.cookies };
+  }
+  return parsed;
+}
+
+export function extractSessionToken(req, options = {}) {
   if (!req) return '';
   if (typeof req === 'string') return req.trim();
 
@@ -231,22 +280,38 @@ export function extractSessionToken(req) {
     return authHeader.slice(7).trim();
   }
 
-  if (req.cookies && req.cookies.pf_session) {
-    return String(req.cookies.pf_session).trim();
+  const cookies = collectRequestCookies(req);
+  const expectedScope = normalizeScope(options);
+
+  if (expectedScope) {
+    const scopedCookieName = SESSION_COOKIE_NAMES[expectedScope];
+    if (cookies[scopedCookieName]) {
+      return String(cookies[scopedCookieName]).trim();
+    }
+    // 兼容旧版通用 pf_session 兜底，但绝不跨 scope 读取其他作用域 Cookie
+    if (cookies.pf_session) {
+      return String(cookies.pf_session).trim();
+    }
+    return '';
   }
 
-  const parsed = parseCookieHeader(headers.cookie || headers.Cookie || '');
-  if (parsed.pf_session) return parsed.pf_session;
+  // 未显式指定 expectedScope 时，按 pf_session -> pf_cust_session -> pf_studio_session -> pf_ops_session 兜底
+  for (const name of ['pf_session', 'pf_cust_session', 'pf_studio_session', 'pf_ops_session']) {
+    if (cookies[name]) {
+      return String(cookies[name]).trim();
+    }
+  }
 
   return '';
 }
 
 /**
  * 解析当前请求的登录会话与租户 RBAC 角色
- * 支持 Authorization: Bearer <token> 和 Cookie: pf_session=<token>
+ * 支持 Authorization: Bearer <token> 和按 scope 隔离的 HttpOnly Cookie（兼容兜底 pf_session）
  */
-export function resolveSession(req, { tenantId: explicitTenantId = null } = {}) {
-  const token = extractSessionToken(req);
+export function resolveSession(req, { tenantId: explicitTenantId = null, expectedScope = null, scope = null } = {}) {
+  const targetScope = normalizeScope(expectedScope || scope);
+  const token = extractSessionToken(req, { expectedScope: targetScope });
   if (!token) return null;
 
   const db = getDb();
@@ -304,9 +369,22 @@ export function resolveSession(req, { tenantId: explicitTenantId = null } = {}) 
   };
 }
 
-export function buildSessionCookie(token, { maxAgeSec = 7 * 86400, secure = process.env.NODE_ENV === 'production' } = {}) {
+function inferScopeFromToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const db = getDb();
+    const row = db.prepare('SELECT scope FROM sessions WHERE token = ? LIMIT 1').get(token);
+    return row && SESSION_COOKIE_NAMES[row.scope] ? row.scope : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildSessionCookie(token, { scope = null, maxAgeSec = 7 * 86400, secure = process.env.NODE_ENV === 'production' } = {}) {
+  const effectiveScope = normalizeScope(scope) || inferScopeFromToken(token);
+  const cookieName = getSessionCookieName(effectiveScope);
   const parts = [
-    `pf_session=${encodeURIComponent(token)}`,
+    `${cookieName}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -316,8 +394,10 @@ export function buildSessionCookie(token, { maxAgeSec = 7 * 86400, secure = proc
   return parts.join('; ');
 }
 
-export function clearSessionCookie() {
-  return 'pf_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+export function clearSessionCookie(scopeOrOpts = null) {
+  const effectiveScope = normalizeScope(scopeOrOpts);
+  const cookieName = getSessionCookieName(effectiveScope);
+  return `${cookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
 /**

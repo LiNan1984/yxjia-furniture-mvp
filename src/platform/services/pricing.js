@@ -267,7 +267,8 @@ export function calculateCustomFurniturePrice({
   const fabricSurchargeFen = Math.round(baseFen * surchargeRatio);
 
   const rawExtraCm = Number(extraCm) || 0;
-  const steps10cm = Math.round(rawExtraCm / 10);
+  const clampedExtraCm = Math.max(-60, Math.min(120, Number.isFinite(rawExtraCm) ? rawExtraCm : 0));
+  const steps10cm = Math.round(clampedExtraCm / 10);
   const per10cmFen = Number(fabric?.extraPer10cmFen) || 30000;
   const rawLengthDeltaFen = steps10cm * per10cmFen;
   // 减尺最多折让不超过基准价的 35%，防止异常负价
@@ -279,8 +280,9 @@ export function calculateCustomFurniturePrice({
   if (Array.isArray(modules)) {
     for (const item of modules) {
       const key = typeof item === 'string' ? item : item?.type;
-      const qty = Math.max(1, Math.round(Number(item?.qty) || 1));
-      const unitFen = Number(item?.unitPriceFen) || MODULE_PRICES_FEN[key] || 0;
+      const qty = Math.min(20, Math.max(1, Math.round(Number(item?.qty) || 1)));
+      // 严禁采信客户端传入的 unitPriceFen，仅认服务端 MODULE_PRICES_FEN
+      const unitFen = MODULE_PRICES_FEN[key] || 0;
       if (!key || unitFen <= 0) continue;
       const subFen = unitFen * qty;
       modulesAdjustmentFen += subFen;

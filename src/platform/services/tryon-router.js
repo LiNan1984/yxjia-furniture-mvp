@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDb, newId, withTransaction, ROOT_DIR } from '../db/sqlite.js';
+import { getDb, newId, withTransaction, safeJsonParse, ROOT_DIR } from '../db/sqlite.js';
 import { applyGb45438Compliance } from './watermark.js';
 import { emitRadarEvent } from './notify.js';
 
@@ -62,40 +62,155 @@ function emitJobEvent(jobId, eventName, payload) {
   }
 }
 
-function resolveLocalAssetPath(urlPath) {
-  if (!urlPath || typeof urlPath !== 'string') return null;
-  if (urlPath.startsWith('http://') || urlPath.startsWith('https://')) return null;
+const PUBLIC_IMAGE_ALLOWLIST_DIRS = [
+  path.resolve(ROOT_DIR, 'src', 'images'),
+  path.resolve(ROOT_DIR, 'public', 'images'),
+  path.resolve(ROOT_DIR, 'src', 'axing', 'images'),
+];
 
-  const clean = urlPath.replace(/^\/+/, '');
-  const candidates = [
-    path.join(ROOT_DIR, clean),
-    path.join(ROOT_DIR, 'src', clean),
-    path.join(ROOT_DIR, 'public', clean),
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+function isSafeTenantSegment(tenantId) {
+  return typeof tenantId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(tenantId);
+}
+
+function isPathInsideDir(targetPath, baseDir) {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedBase = path.resolve(baseDir);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function verifyExistingFileInDir(candidatePath, baseDir) {
+  if (!isPathInsideDir(candidatePath, baseDir)) return null;
+  if (!fs.existsSync(candidatePath)) return null;
+  try {
+    const stat = fs.statSync(candidatePath);
+    if (!stat.isFile()) return null;
+    // 防符号链接越狱：解析真实路径再次核验前缀
+    const realFile = fs.realpathSync(candidatePath);
+    const realBase = fs.existsSync(baseDir) ? fs.realpathSync(baseDir) : path.resolve(baseDir);
+    if (!isPathInsideDir(realFile, realBase)) return null;
+    return realFile;
+  } catch {
+    return null;
   }
+}
+
+/**
+ * 严格白名单解析本地图片路径（严防 .. 路径穿越与跨租户读取他店客户家庭照）
+ *
+ * 允许范围：
+ * 1. 本租户私有上传目录：{uploadsDir}/tenants/{tenantId}/...
+ * 2. （可选，仅限商品主图且存在合法供货链）上游工厂商品目录：{uploadsDir}/tenants/{factoryTenantId}/products/...
+ * 3. 公开静态样板白名单：src/images/、public/images/、src/axing/images/
+ */
+export function resolveLocalAssetPath(urlPath, {
+  tenantId = '',
+  uploadsDir = '',
+  allowedExtraDirs = [],
+} = {}) {
+  if (!urlPath || typeof urlPath !== 'string') return null;
+
+  let decoded = urlPath.trim();
+  if (!decoded || decoded.includes('\0')) return null;
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes('\0')) return null;
+
+  // 严禁协议头、反斜杠或路径穿越段
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded) || decoded.startsWith('//') || decoded.includes('\\')) {
+    return null;
+  }
+  const normalizedPosix = decoded.split('?')[0].split('#')[0];
+  const segments = normalizedPosix.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.some((seg) => seg === '..' || seg === '.')) {
+    return null;
+  }
+
+  const effectiveUploadsDir = uploadsDir ? path.resolve(uploadsDir) : path.resolve(ROOT_DIR, 'uploads');
+
+  // 1) /uploads/tenants/{tenantId}/... 路径：严格绑定当前租户（或显式授权的上游工厂 products 目录）
+  if (segments[0] === 'uploads') {
+    const relUnderUploads = path.join(...segments.slice(1));
+    const candidate = path.resolve(effectiveUploadsDir, relUnderUploads);
+    const allowedUploadDirs = [];
+    if (isSafeTenantSegment(tenantId)) {
+      allowedUploadDirs.push(path.resolve(effectiveUploadsDir, 'tenants', tenantId));
+    }
+    for (const extraDir of allowedExtraDirs) {
+      if (extraDir) allowedUploadDirs.push(path.resolve(extraDir));
+    }
+    for (const dir of allowedUploadDirs) {
+      const verified = verifyExistingFileInDir(candidate, dir);
+      if (verified) return verified;
+    }
+    return null;
+  }
+
+  // 2) /images/... 公开静态样板白名单
+  if (segments[0] === 'images') {
+    const relUnderImages = path.join(...segments.slice(1));
+    for (const baseDir of [PUBLIC_IMAGE_ALLOWLIST_DIRS[0], PUBLIC_IMAGE_ALLOWLIST_DIRS[1]]) {
+      const candidate = path.resolve(baseDir, relUnderImages);
+      const verified = verifyExistingFileInDir(candidate, baseDir);
+      if (verified) return verified;
+    }
+    return null;
+  }
+
+  // 3) /axing/images/... 公开静态白名单
+  if (segments[0] === 'axing' && segments[1] === 'images') {
+    const relUnderAxing = path.join(...segments.slice(2));
+    const baseDir = PUBLIC_IMAGE_ALLOWLIST_DIRS[2];
+    const candidate = path.resolve(baseDir, relUnderAxing);
+    const verified = verifyExistingFileInDir(candidate, baseDir);
+    if (verified) return verified;
+    return null;
+  }
+
   return null;
 }
 
-async function loadImageBuffer(buffer, urlPath, fallbackAsset = '/images/default-room.jpg') {
+function isUnsafeRoomUrlInput(roomUrl, tenantId) {
+  if (!roomUrl || typeof roomUrl !== 'string') return false;
+  const raw = roomUrl.trim();
+  if (!raw) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(raw) || raw.startsWith('//')) return true;
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return true;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return true;
+  const pathOnly = decoded.split('?')[0].split('#')[0];
+  const segs = pathOnly.split('/').filter(Boolean);
+  if (segs.some((s) => s === '..' || s === '.')) return true;
+
+  if (segs[0] === 'uploads') {
+    // 仅允许本租户 /uploads/tenants/{tenantId}/...
+    if (segs[1] !== 'tenants' || !isSafeTenantSegment(tenantId) || segs[2] !== tenantId || segs.length < 4) {
+      return true;
+    }
+    return false;
+  }
+  if (segs[0] === 'images' && segs.length >= 2) return false;
+  if (segs[0] === 'axing' && segs[1] === 'images' && segs.length >= 3) return false;
+  return true;
+}
+
+/**
+ * 仅从内存 Buffer 或严格白名单本地资产加载图片；彻底禁止向任意未知外部/内网 URL 发起 fetch() SSRF
+ */
+async function loadImageBuffer(buffer, urlPath, fallbackAsset = '/images/default-room.jpg', resolveOpts = {}) {
   if (Buffer.isBuffer(buffer) && buffer.length > 0) return buffer;
 
-  const localPath = resolveLocalAssetPath(urlPath);
+  const localPath = resolveLocalAssetPath(urlPath, resolveOpts);
   if (localPath) return fs.readFileSync(localPath);
 
-  if (urlPath && /^https?:\/\//i.test(urlPath)) {
-    try {
-      const resp = await fetch(urlPath, { signal: AbortSignal.timeout(10000) });
-      if (resp.ok) {
-        return Buffer.from(await resp.arrayBuffer());
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  const fbPath = resolveLocalAssetPath(fallbackAsset);
+  const fbPath = resolveLocalAssetPath(fallbackAsset, resolveOpts);
   if (fbPath) return fs.readFileSync(fbPath);
 
   // 最小合法 1x1 JPEG 兜底
@@ -103,6 +218,12 @@ async function loadImageBuffer(buffer, urlPath, fallbackAsset = '/images/default
     '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
     'base64'
   );
+}
+
+function hasRealTryonProviderConfigured() {
+  const hasArk = Boolean(process.env.ARK_API_KEY && process.env.ARK_IMAGE_MODEL);
+  const hasDashScope = Boolean(process.env.DASHSCOPE_API_KEY);
+  return hasArk || hasDashScope;
 }
 
 function buildSizeCheckText({ productName = '', lengthMm = 0, widthMm = 0, categoryId = 'sofa' }) {
@@ -139,28 +260,46 @@ function resolveProductAndBilling(db, tenantId, { productId, sourceProductId }) 
       LIMIT 1
     `).get(tenantId, productId, productId);
 
-    // 2) 若未命中自有，再查下游门店认领记录（按 listing.id 或 source_product_id）
+    // 2) 若未命中自有，再查下游门店认领记录（强制联动源商品在售、公开、认领可见与授权品类白名单）
     if (!product) {
       const listing = db.prepare(`
-        SELECT l.*, s.id AS link_id, s.ai_cost_payer, s.factory_tenant_id AS link_factory_id
+        SELECT l.*, s.id AS link_id, s.ai_cost_payer, s.factory_tenant_id AS link_factory_id,
+               s.allowed_categories_json AS link_allowed_categories_json
         FROM store_catalog_listings l
         JOIN tenant_supply_links s
           ON s.factory_tenant_id = l.factory_tenant_id
          AND s.retailer_tenant_id = l.retailer_tenant_id
          AND s.status = 'active'
-        WHERE l.retailer_tenant_id = ? AND (l.id = ? OR l.source_product_id = ?)
+        JOIN products p
+          ON p.id = l.source_product_id
+         AND p.status = 'on_sale'
+         AND p.showroom_level = 'public'
+        WHERE l.retailer_tenant_id = ?
+          AND l.is_visible = 1
+          AND (l.id = ? OR l.source_product_id = ?)
         LIMIT 1
       `).get(tenantId, productId, productId);
 
       if (listing) {
-        product = db.prepare('SELECT * FROM products WHERE id = ?').get(listing.source_product_id);
-        effectiveSourceId = listing.source_product_id;
-        supplyLink = {
-          id: listing.link_id,
-          factory_tenant_id: listing.link_factory_id,
-          ai_cost_payer: listing.ai_cost_payer,
-          custom_name: listing.custom_name,
-        };
+        const sourceProduct = db.prepare(`
+          SELECT * FROM products
+          WHERE id = ? AND status = 'on_sale' AND showroom_level = 'public'
+        `).get(listing.source_product_id);
+        const allowedCategories = safeJsonParse(listing.link_allowed_categories_json, []);
+        const categoryAllowed = !Array.isArray(allowedCategories)
+          || allowedCategories.length === 0
+          || (sourceProduct && allowedCategories.includes(sourceProduct.category_id));
+
+        if (sourceProduct && categoryAllowed) {
+          product = sourceProduct;
+          effectiveSourceId = listing.source_product_id;
+          supplyLink = {
+            id: listing.link_id,
+            factory_tenant_id: listing.link_factory_id,
+            ai_cost_payer: listing.ai_cost_payer,
+            custom_name: listing.custom_name,
+          };
+        }
       }
     }
   }
@@ -485,8 +624,9 @@ function updateJobProgress(db, jobId, { status = 'running', progressPct, stageTe
   });
 }
 
-function saveTryonOutputFile(tenantId, jobId, buffer, ext = 'jpg') {
-  const dir = path.join(ROOT_DIR, 'uploads', 'tenants', tenantId, 'tryon');
+function saveTryonOutputFile(tenantId, jobId, buffer, ext = 'jpg', uploadsDir = '') {
+  const effectiveUploadsDir = uploadsDir ? path.resolve(uploadsDir) : path.join(ROOT_DIR, 'uploads');
+  const dir = path.join(effectiveUploadsDir, 'tenants', tenantId, 'tryon');
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -519,10 +659,21 @@ async function runTryonWorker(ctx) {
     customPrompt,
     billingTenantId,
     quotaBucket,
+    uploadsDir,
+    sourceFactoryTenantId,
   } = ctx;
 
   const db = getDb();
   const startedAt = Date.now();
+  const effectiveUploadsDir = uploadsDir ? path.resolve(uploadsDir) : path.join(ROOT_DIR, 'uploads');
+  const roomResolveOpts = { tenantId, uploadsDir: effectiveUploadsDir };
+  const productResolveOpts = {
+    tenantId,
+    uploadsDir: effectiveUploadsDir,
+    allowedExtraDirs: isSafeTenantSegment(sourceFactoryTenantId)
+      ? [path.resolve(effectiveUploadsDir, 'tenants', sourceFactoryTenantId, 'products')]
+      : [],
+  };
 
   try {
     // 阶段 1 (15%)
@@ -533,8 +684,8 @@ async function runTryonWorker(ctx) {
     });
 
     const [loadedRoomBuf, loadedProductBuf] = await Promise.all([
-      loadImageBuffer(roomBuffer, roomUrl, '/images/default-room.jpg'),
-      loadImageBuffer(productBuffer, productImageUrl, '/images/sofa-1.jpg'),
+      loadImageBuffer(roomBuffer, roomUrl, '/images/default-room.jpg', roomResolveOpts),
+      loadImageBuffer(productBuffer, productImageUrl, '/images/sofa-1.jpg', productResolveOpts),
     ]);
 
     // 阶段 2 (42%)
@@ -642,7 +793,7 @@ async function runTryonWorker(ctx) {
         : '当前环境未配置生图密钥，已生成实景参考预览图并退还额度';
     }
 
-    const saved = saveTryonOutputFile(tenantId, jobId, finalBuffer, 'jpg');
+    const saved = saveTryonOutputFile(tenantId, jobId, finalBuffer, 'jpg', effectiveUploadsDir);
     const sizeCheckText = buildSizeCheckText({
       productName,
       lengthMm: productLengthMm,
@@ -759,10 +910,21 @@ export async function enqueueTryonJob({
   presetId = 'default',
   customPrompt = '',
   qualityTier = 'standard',
+  uploadsDir = '',
 } = {}) {
   if (!tenantId) {
     const err = new Error('缺少 tenantId');
     err.status = 400;
+    throw err;
+  }
+
+  const effectiveUploadsDir = uploadsDir ? path.resolve(uploadsDir) : path.join(ROOT_DIR, 'uploads');
+
+  // 严防 roomUrl 路径穿越、跨租户读取他店房间照或内网 SSRF
+  if (!Buffer.isBuffer(roomBuffer) && roomUrl && isUnsafeRoomUrlInput(roomUrl, tenantId)) {
+    const err = new Error('房间图片地址不合法或无权访问该路径');
+    err.status = 400;
+    err.code = 'INVALID_ROOM_URL';
     throw err;
   }
 
@@ -805,10 +967,16 @@ export async function enqueueTryonJob({
   ].join('|'));
 
   // 1. 内容寻址缓存命中：零成本秒回、不扣配额
+  // 当生产环境配置了真实国内生图 Key 时，强制仅复用 real_ai 缓存，严防 preview_fallback 毒化生产缓存
+  const requireRealAiCache = hasRealTryonProviderConfigured();
   const cached = db.prepare(`
     SELECT *
     FROM tryon_jobs
-    WHERE tenant_id = ? AND cache_key = ? AND status = 'completed' AND result_image_url != ''
+    WHERE tenant_id = ?
+      AND cache_key = ?
+      AND status = 'completed'
+      AND result_image_url != ''
+      ${requireRealAiCache ? "AND result_grade = 'real_ai'" : ''}
     ORDER BY created_at DESC
     LIMIT 1
   `).get(tenantId, cacheKey);
@@ -943,6 +1111,8 @@ export async function enqueueTryonJob({
       customPrompt,
       billingTenantId,
       quotaBucket: deduct.bucket,
+      uploadsDir: effectiveUploadsDir,
+      sourceFactoryTenantId: supplyLink?.factory_tenant_id || '',
     });
   });
 

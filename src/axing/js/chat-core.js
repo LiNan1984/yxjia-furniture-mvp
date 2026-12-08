@@ -148,6 +148,34 @@ function getPalette(ctx) {
   return fp;
 }
 
+function normalizeCardType(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s.startsWith('card.') ? s.slice(5) : s;
+}
+
+/** 识别当前商品品类（sofa / bed / table / cabinet），用于选配防呆确认单自适应 */
+function resolveSpecCategory(ctx, opts = {}) {
+  const raw = String(
+    opts.productCategory
+    || opts.category
+    || opts.categoryId
+    || opts.category_id
+    || (ctx.state && ctx.state.productCategory)
+    || '',
+  ).trim().toLowerCase();
+  if (['bed', 'table', 'cabinet', 'sofa'].includes(raw)) return raw;
+  if (/bed|床/.test(raw)) return 'bed';
+  if (/table|桌|茶几/.test(raw)) return 'table';
+  if (/cabinet|柜/.test(raw)) return 'cabinet';
+  if (/sofa|沙发/.test(raw)) return 'sofa';
+  const name = String(opts.productName || (ctx.state && ctx.state.productName) || '');
+  if (/(双人床|软床|大床|实木床|悬浮床|床架|排骨架|床)/.test(name) && !/沙发床/.test(name)) return 'bed';
+  if (/(餐桌|茶几|圆桌|岩板桌|实木桌|书桌|长桌|桌子|桌)/.test(name)) return 'table';
+  if (/(电视柜|餐边柜|衣柜|鞋柜|斗柜|边柜|书柜|柜)/.test(name)) return 'cabinet';
+  return 'sofa';
+}
+
 /** 构造防呆俯视方向 SVG（明确标注人站正对面看左贵妃/右贵妃/直排） */
 function buildOrientationSvg(side) {
   const isLeft = side === 'left';
@@ -245,6 +273,7 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
           note: `申领材质小样：${swatches.join('、')}`,
         });
         ctx.setState({ phone, isLeadUnlocked: true });
+        if (ctx.emit) ctx.emit('lead:created', res);
         const leadId = (res && (res.id || (res.lead && res.lead.id) || (res.appointment && res.appointment.id)))
           || `SW-${Date.now().toString().slice(-6)}`;
         bodyWrap.replaceChildren(el('div.ax-receipt', {}, [
@@ -345,6 +374,7 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
           note: `视频看车间(${pickedSlot})：${details.join('；')}`,
         });
         ctx.setState({ phone, isLeadUnlocked: true });
+        if (ctx.emit) ctx.emit('lead:created', res);
         const leadId = (res && (res.id || (res.lead && res.lead.id) || (res.appointment && res.appointment.id)))
           || `LW-${Date.now().toString().slice(-6)}`;
         bodyWrap.replaceChildren(el('div.ax-receipt', {}, [
@@ -384,12 +414,21 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
     ]);
   }
 
-  // 3) 防呆可视化选配确认单（俯视方向防呆 SVG + 色号锚定 + 电梯 ≥85cm 勾选 + 实时 /price-calc + Canvas 防伪长图）
+  // 3) 防呆可视化选配确认单（按品类自适应：沙发俯视方向防呆 SVG；床/餐桌/柜类隐藏贵妃位俯视图，切换品类专属核对项）
   const palette = getPalette(ctx);
+  const specCategory = resolveSpecCategory(ctx, opts);
+  const isSofa = specCategory === 'sofa';
   const parsedBaseYuan = opts.basePriceYuan || parsePrice(opts.productPrice || ctx.state.productPrice) || 4980;
   const basePriceFen = opts.basePriceFen || ctx.state.productPriceFen || (parsedBaseYuan * 100);
 
-  let chaiseSide = 'left';
+  let chaiseSide = isSofa ? 'left' : 'none';
+  let bedSize = '1.8m × 2.0m 常规主卧床';
+  let mattressThickness = '23–26cm 舒适加厚床垫';
+  let tableSize = '1.6m × 0.85m（4–6人位）';
+  let chairCount = '配 6 把餐椅';
+  let cabinetSize = '2.0m 宽景款';
+  let cabinetConfig = '常规对开门 + 预留走线孔';
+
   let fabricGrade = (palette[0] && palette[0].code) || 'A';
   let colorName = (palette[0] && palette[0].colors && palette[0].colors[0]) || '燕麦米白';
   let extraCm = 0;
@@ -399,6 +438,8 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
   const svgHost = el('div');
   const guardLine = el('div.ax-orient-guard');
   const sideRow = el('div.chip-row');
+  const specPrimaryRow = el('div.chip-row');
+  const specSecondaryRow = el('div.chip-row');
   const fabricRow = el('div.chip-row');
   const colorRow = el('div.chip-row');
   const lenRow = el('div.chip-row');
@@ -409,9 +450,16 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
     { id: 'right', label: '右贵妃（面对右手边）' },
     { id: 'none', label: '直排无贵妃' },
   ];
+  const BED_SIZES = ['1.5m × 2.0m 标准双人床', '1.8m × 2.0m 常规主卧床', '2.0m × 2.2m 宽景大床'];
+  const MATTRESS_OPTIONS = ['18–22cm 常规弹簧/乳胶垫', '23–26cm 舒适加厚床垫', '27–30cm 酒店厚垫（需加高床屏）'];
+  const TABLE_SIZES = ['1.4m × 0.8m（4人位）', '1.6m × 0.85m（4–6人位）', '1.8m × 0.9m（6–8人位）', '2.0m × 1.0m（8人位）', 'Ø1.35m 圆桌'];
+  const CHAIR_OPTIONS = ['单配餐桌（不含椅）', '配 4 把餐椅', '配 6 把餐椅', '配 8 把餐椅'];
+  const CABINET_SIZES = ['1.6m 紧凑款', '1.8m 常规款', '2.0m 宽景款', '2.2m–2.4m 大横厅款'];
+  const CABINET_CONFIGS = ['常规对开门 + 预留走线孔', '抽屉静音滑轨 + 踢脚线避让', '悬浮壁挂（需确认承重实心墙）'];
   const LEN_OPTIONS = [-20, -10, 0, 10, 20, 30];
 
   function paintOrientation() {
+    if (!isSofa) return;
     svgHost.replaceChildren(buildOrientationSvg(chaiseSide));
     const msg = chaiseSide === 'left'
       ? '【方向防呆确认】人站在沙发正对面、面向沙发正看：贵妃躺位在您的左侧（左手边）'
@@ -429,6 +477,77 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
       if (chaiseSide === s.id) b.classList.add('active');
       return b;
     }));
+  }
+
+  function paintNonSofaCheck() {
+    if (isSofa) return;
+    if (specCategory === 'bed') {
+      guardLine.textContent = `【床体尺寸与床垫厚度核对】已选 ${bedSize}，适配 ${mattressThickness}（请确认床头柜宽度与床屏净高预留充足）`;
+      specPrimaryRow.replaceChildren(...BED_SIZES.map((sz) => {
+        const b = el('button.chip', {
+          type: 'button',
+          text: sz,
+          style: 'min-height:40px;',
+          onclick: () => { bedSize = sz; paintNonSofaCheck(); },
+        });
+        if (bedSize === sz) b.classList.add('active');
+        return b;
+      }));
+      specSecondaryRow.replaceChildren(...MATTRESS_OPTIONS.map((th) => {
+        const b = el('button.chip', {
+          type: 'button',
+          text: th,
+          style: 'min-height:40px;',
+          onclick: () => { mattressThickness = th; paintNonSofaCheck(); },
+        });
+        if (mattressThickness === th) b.classList.add('active');
+        return b;
+      }));
+    } else if (specCategory === 'table') {
+      guardLine.textContent = `【餐桌长宽与椅数核对】桌面 ${tableSize} · ${chairCount}（建议餐桌四周预留 ≥ 75cm 拉椅通行空间）`;
+      specPrimaryRow.replaceChildren(...TABLE_SIZES.map((sz) => {
+        const b = el('button.chip', {
+          type: 'button',
+          text: sz,
+          style: 'min-height:40px;',
+          onclick: () => { tableSize = sz; paintNonSofaCheck(); },
+        });
+        if (tableSize === sz) b.classList.add('active');
+        return b;
+      }));
+      specSecondaryRow.replaceChildren(...CHAIR_OPTIONS.map((ch) => {
+        const b = el('button.chip', {
+          type: 'button',
+          text: ch,
+          style: 'min-height:40px;',
+          onclick: () => { chairCount = ch; paintNonSofaCheck(); },
+        });
+        if (chairCount === ch) b.classList.add('active');
+        return b;
+      }));
+    } else {
+      guardLine.textContent = `【柜体尺寸与结构核对】长度 ${cabinetSize} · ${cabinetConfig}（下单前请复核墙面插座位置与踢脚线高度）`;
+      specPrimaryRow.replaceChildren(...CABINET_SIZES.map((sz) => {
+        const b = el('button.chip', {
+          type: 'button',
+          text: sz,
+          style: 'min-height:40px;',
+          onclick: () => { cabinetSize = sz; paintNonSofaCheck(); },
+        });
+        if (cabinetSize === sz) b.classList.add('active');
+        return b;
+      }));
+      specSecondaryRow.replaceChildren(...CABINET_CONFIGS.map((cfg) => {
+        const b = el('button.chip', {
+          type: 'button',
+          text: cfg,
+          style: 'min-height:40px;',
+          onclick: () => { cabinetConfig = cfg; paintNonSofaCheck(); },
+        });
+        if (cabinetConfig === cfg) b.classList.add('active');
+        return b;
+      }));
+    }
   }
 
   function paintColors() {
@@ -489,7 +608,7 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
         basePriceFen,
         fabricGrade,
         extraCm,
-        chaiseSide,
+        chaiseSide: isSofa ? chaiseSide : 'none',
         fabricPalette: palette,
       });
       if (mySeq !== calcSeq) return;
@@ -530,11 +649,25 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
     submitBtn.disabled = true;
     submitBtn.textContent = '正在锁定选配确认单…';
     const fabricObj = palette.find((x) => String(x.code).toUpperCase() === fabricGrade) || palette[0];
+    const specGuardText = isSofa
+      ? ((calcResult && calcResult.chaiseGuardText) || guardLine.textContent)
+      : guardLine.textContent;
+    const categoryNoteSummary = specCategory === 'bed'
+      ? `${bedSize}/${mattressThickness}`
+      : specCategory === 'table'
+        ? `${tableSize}/${chairCount}`
+        : specCategory === 'cabinet'
+          ? `${cabinetSize}/${cabinetConfig}`
+          : chaiseSide;
     const specPayload = {
       productId,
       productName,
-      chaiseSide,
-      chaiseGuardText: (calcResult && calcResult.chaiseGuardText) || guardLine.textContent,
+      productCategory: specCategory,
+      chaiseSide: isSofa ? chaiseSide : 'none',
+      chaiseGuardText: specGuardText,
+      ...(specCategory === 'bed' ? { bedSize, mattressThickness } : {}),
+      ...(specCategory === 'table' ? { tableSize, chairCount } : {}),
+      ...(specCategory === 'cabinet' ? { cabinetSize, cabinetConfig } : {}),
       fabricGrade,
       fabricName: (fabricObj && fabricObj.name) || `${fabricGrade}级面料`,
       colorName,
@@ -551,9 +684,10 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
         customerPhone: phone,
         intentItems: productId ? [{ productId, name: productName }] : [],
         payload: specPayload,
-        note: `选配确认(${specPayload.chaiseSide}/${specPayload.fabricGrade}/${colorName}/${extraCm}cm) 估价 ${specPayload.formattedTotal}`,
+        note: `选配确认(${categoryNoteSummary}/${specPayload.fabricGrade}/${colorName}/${extraCm}cm) 估价 ${specPayload.formattedTotal}`,
       });
       ctx.setState({ phone, isLeadUnlocked: true });
+      if (ctx.emit) ctx.emit('lead:created', res);
       const receiptCode = (res && (res.id || (res.lead && res.lead.id) || (res.appointment && res.appointment.id)))
         || `SC-${Date.now().toString().slice(-6)}`;
 
@@ -566,7 +700,7 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
         });
         ctx.ui.showImageModal({
           title: '防伪选配确认长图',
-          subtitle: `编号 ${receiptCode} · 含方向防呆图、色号锚定与时间戳，建议长按保存发微信留底`,
+          subtitle: `编号 ${receiptCode} · 含规格防呆核对、色号锚定与时间戳，建议长按保存发微信留底`,
           dataUrl,
           filename: `选配确认单-${receiptCode}.png`,
         });
@@ -591,17 +725,65 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
     }
   });
 
-  paintOrientation();
+  if (isSofa) paintOrientation();
+  else paintNonSofaCheck();
   paintFabrics();
   paintColors();
   paintLengths();
   recalc();
 
+  const categoryHeaderText = specCategory === 'bed'
+    ? `${productName} · 床体尺寸与床垫厚度核对`
+    : specCategory === 'table'
+      ? `${productName} · 餐桌长宽与椅数核对`
+      : specCategory === 'cabinet'
+        ? `${productName} · 柜体尺寸与进场空间核对`
+        : `${productName} · 消灭贵妃位做反与色差扯皮`;
+
+  const materialSectionLabel = specCategory === 'table'
+    ? '2. 选择台面/饰面等级与色号锚定：'
+    : specCategory === 'cabinet'
+      ? '2. 选择板材/饰面等级与色号锚定：'
+      : '2. 选择面料分级与色号锚定：';
+
+  const elevatorCheckLabel = specCategory === 'bed'
+    ? '我已核对入户电梯/楼梯转角门宽 ≥ 85cm（床架与排骨架可安全入户）'
+    : specCategory === 'table'
+      ? '我已核对电梯轿厢斜对角高度与餐厅通行门宽 ≥ 85cm（大板桌面可安全进场）'
+      : specCategory === 'cabinet'
+        ? '我已核对入户门宽 ≥ 85cm 及靠墙插座、踢脚线预留空间'
+        : '我已核对入户电梯/入户门宽 ≥ 85cm、通道转角可进场';
+
+  const categoryCheckNodes = isSofa
+    ? [
+        el('div.ax-orient-box', {}, [svgHost, guardLine]),
+        el('div.tiny.muted', { text: '1. 选择贵妃位方向（实时高亮上方俯视图）：' }),
+        sideRow,
+      ]
+    : specCategory === 'bed'
+      ? [
+          el('div.ax-orient-box', { 'data-spec-mode': 'bed' }, [guardLine]),
+          el('div.tiny.muted', { text: '1. 核对床体尺寸与适配床垫厚度：' }),
+          specPrimaryRow,
+          specSecondaryRow,
+        ]
+      : specCategory === 'table'
+        ? [
+            el('div.ax-orient-box', { 'data-spec-mode': 'table' }, [guardLine]),
+            el('div.tiny.muted', { text: '1. 核对餐桌长宽与配套餐椅数量：' }),
+            specPrimaryRow,
+            specSecondaryRow,
+          ]
+        : [
+            el('div.ax-orient-box', { 'data-spec-mode': 'cabinet' }, [guardLine]),
+            el('div.tiny.muted', { text: '1. 核对柜体尺寸与开门/走线结构：' }),
+            specPrimaryRow,
+            specSecondaryRow,
+          ];
+
   bodyWrap.append(
-    el('div.ax-orient-box', {}, [svgHost, guardLine]),
-    el('div.tiny.muted', { text: '1. 选择贵妃位方向（实时高亮上方俯视图）：' }),
-    sideRow,
-    el('div.tiny.muted', { text: '2. 选择面料分级与色号锚定：' }),
+    ...categoryCheckNodes,
+    el('div.tiny.muted', { text: materialSectionLabel }),
     fabricRow,
     colorRow,
     el('div.tiny.muted', { text: '3. 非标改尺（按每 10cm 厂规阶梯算价）：' }),
@@ -609,31 +791,32 @@ export function buildConversionCard(cardType, ctx, opts = {}) {
     breakdownBox,
     el('label.ax-biz-check', {}, [
       elevatorCb,
-      el('span', { text: '我已核对入户电梯/入户门宽 ≥ 85cm、通道转角可进场' }),
+      el('span', { text: elevatorCheckLabel }),
     ]),
     el('div.field', { style: 'margin-bottom:4px;' }, [el('span', { text: '业主称呼' }), nameInput]),
     el('div.field', { style: 'margin-bottom:6px;' }, [el('span', { text: '手机号' }), phoneInput]),
     submitBtn,
   );
 
-  return el('div.ax-biz-card', { 'data-card-type': 'spec_confirm_sheet' }, [
+  return el('div.ax-biz-card', { 'data-card-type': 'spec_confirm_sheet', 'data-spec-category': specCategory }, [
     el('div.ax-biz-card__head', {}, [
       el('div.ax-biz-card__ico', {}, [icon('sliders')]),
       el('div.grow', {}, [
         el('div.ax-biz-card__title', { text: '防呆可视化选配确认单' }),
-        el('div.ax-biz-card__sub', { text: `${productName} · 消灭贵妃位做反与色差扯皮` }),
+        el('div.ax-biz-card__sub', { text: categoryHeaderText }),
       ]),
     ]),
     bodyWrap,
   ]);
 }
 
-function detectIntentCard(userText) {
+function detectIntentCards(userText) {
   const t = String(userText || '');
-  if (/(小样|寄样|皮样|布样|色卡|摸一摸材质)/.test(t)) return 'swatch_sample';
-  if (/(视频看厂|看车间|视频看实物|看工厂|连线看|实拍车间)/.test(t)) return 'factory_live_walk';
-  if (/(确认单|选配单|贵妃位|左贵妃|右贵妃|非标改尺|改尺寸算价|算一下定制价)/.test(t)) return 'spec_confirm_sheet';
-  return null;
+  const list = [];
+  if (/(小样|寄样|皮样|布样|色卡|摸一摸材质)/.test(t)) list.push('swatch_sample');
+  if (/(视频看厂|看车间|视频看实物|看工厂|连线看|实拍车间)/.test(t)) list.push('factory_live_walk');
+  if (/(确认单|选配单|贵妃位|左贵妃|右贵妃|非标改尺|改尺寸算价|算一下定制价)/.test(t)) list.push('spec_confirm_sheet');
+  return list;
 }
 
 // ---------------------------------------------------------------- initChat
@@ -654,7 +837,12 @@ export function initChat(ctx) {
   let streamError = '';
 
   const ipName = () => (ctx.brand && ctx.brand.avatar && ctx.brand.avatar.name) || '阿杏';
-  const fallbackText = () => `${ipName()}刚刚走神了，没听清。你再说一遍好不好？`;
+  const isDeCute = () => Boolean(
+    ctx.brand && (ctx.brand.deCuteMode || (ctx.brand.avatar && ctx.brand.avatar.deCuteMode)),
+  );
+  const fallbackText = () => (isDeCute()
+    ? '连接出现波动，请您再说明一次您的需求。'
+    : `${ipName()}刚刚走神了，没听清。你再说一遍好不好？`);
 
   function remember(role, content) {
     const text = String(content).slice(0, CONTENT_MAX);
@@ -890,8 +1078,23 @@ export function initChat(ctx) {
     const products = dedupeProducts(opts.products);
     if (products.length) appendProductCards(col, products);
 
-    if (opts.cardType) {
-      const bizWrap = el('div.ax-chat-biz', {}, [buildConversionCard(opts.cardType, ctx, opts.cardOpts || {})]);
+    const cardEntries = [];
+    const seenCardTypes = new Set();
+    const pushCardEntry = (entry) => {
+      if (!entry) return;
+      const type = normalizeCardType(typeof entry === 'string' ? entry : (entry.type || entry.cardType));
+      if (!type || seenCardTypes.has(type)) return;
+      seenCardTypes.add(type);
+      const cardOpts = typeof entry === 'string'
+        ? (opts.cardOpts || {})
+        : { ...(opts.cardOpts || {}), ...(entry.cardOpts || {}) };
+      cardEntries.push({ type, cardOpts });
+    };
+    if (Array.isArray(opts.cards)) opts.cards.forEach(pushCardEntry);
+    if (opts.cardType) pushCardEntry(opts.cardType);
+
+    if (cardEntries.length) {
+      const bizWrap = el('div.ax-chat-biz', {}, cardEntries.map((c) => buildConversionCard(c.type, ctx, c.cardOpts)));
       col.appendChild(bizWrap);
     }
 
@@ -922,10 +1125,24 @@ export function initChat(ctx) {
       try { await ctx.go('view-home'); } catch { /* ignore */ }
     }
     ensureHost();
+    const specCat = resolveSpecCategory(ctx, cardOpts);
+    const specTitle = specCat === 'bed'
+      ? '已为您打开床体选配确认单，请核对床体尺寸、床垫厚度与面料色号。'
+      : specCat === 'table'
+        ? '已为您打开餐桌选配确认单，请核对餐桌长宽、配椅数量与材质色号。'
+        : specCat === 'cabinet'
+          ? '已为您打开柜体选配确认单，请核对柜体尺寸、结构配置与饰面色号。'
+          : (isDeCute()
+            ? '已为您打开选配确认单，请核对贵妃位方向、面料色号与入户通道尺寸。'
+            : '为您打开了防呆选配确认单，先把贵妃位方向和面料核对清楚，避免做反扯皮。');
     const titles = {
-      swatch_sample: '好的，帮您准备了实物材质小样申领单，选好色块留个地址就能寄出。',
-      factory_live_walk: '没问题，勾选您最想看的工艺细节和方便时间，我们安排一对一视频看厂。',
-      spec_confirm_sheet: '为您打开了防呆选配确认单，先把贵妃位方向和面料核对清楚，避免做反扯皮。',
+      swatch_sample: isDeCute()
+        ? '已为您准备实物材质小样申领单，请选择色块并填写收件信息。'
+        : '好的，帮您准备了实物材质小样申领单，选好色块留个地址就能寄出。',
+      factory_live_walk: isDeCute()
+        ? '请选择希望重点查验的工艺细节与方便时段，我们将安排一对一视频看厂。'
+        : '没问题，勾选您最想看的工艺细节和方便时间，我们安排一对一视频看厂。',
+      spec_confirm_sheet: specTitle,
     };
     appendAi(titles[cardType] || '为您打开了专属服务卡：', {
       cardType,
@@ -937,7 +1154,10 @@ export function initChat(ctx) {
   /** 异步试摆在后台完成后，自动向对话时间线追加一张带 IP 头像的试摆结果卡 */
   function appendTryonResultCard(data = {}) {
     const pname = data.productName || ctx.state.productName || '意向家具';
-    const text = `「${pname}」已经为您摆进客厅啦！${data.sizeCheckText ? `\n\n> ${data.sizeCheckText}` : ''}`;
+    const leadLine = isDeCute()
+      ? `已为您生成「${pname}」客厅实景试摆效果。`
+      : `「${pname}」已经为您摆进客厅啦！`;
+    const text = `${leadLine}${data.sizeCheckText ? `\n\n> ${data.sizeCheckText}` : ''}`;
     const cardNode = el('div.ax-chat-tryon-card', {}, [
       el('div.ax-chat-tryon-card__imgs', {}, [
         data.roomUrl ? el('img', { src: data.roomUrl, alt: '原客厅' }) : null,
@@ -1015,7 +1235,9 @@ export function initChat(ctx) {
     if (input) {
       input.readOnly = onFlag;
       if (!input.dataset.basePh) input.dataset.basePh = input.placeholder;
-      input.placeholder = onFlag ? `${ipName()}正在想…` : input.dataset.basePh;
+      input.placeholder = onFlag
+        ? (isDeCute() ? `${ipName()}正在为您整理建议…` : `${ipName()}正在想…`)
+        : input.dataset.basePh;
     }
     if (onFlag) showTyping(hint);
     else hideTyping();
@@ -1092,11 +1314,11 @@ export function initChat(ctx) {
         onTool: (n, products) => handlers.onTool && handlers.onTool(n, products),
         onCard: (c) => handlers.onCard && handlers.onCard(c),
         onDelta: (d) => handlers.onDelta && handlers.onDelta(d),
-        onDone: (r) => {
+        onDone: (r, ev) => {
           if (settled) return;
           settled = true;
           streamSettle = null;
-          handlers.onDone && handlers.onDone(r);
+          handlers.onDone && handlers.onDone(r, ev);
           resolve();
         },
         onError: (m) => {
@@ -1140,20 +1362,45 @@ export function initChat(ctx) {
     streamError = '';
     const collected = { full: '' };
     const toolProducts = [];
-    let streamedCard = null;
+    const streamedCards = [];
+    const pushStreamedCard = (card) => {
+      const rawType = typeof card === 'string' ? card : (card && (card.type || card.cardType));
+      const normType = normalizeCardType(rawType);
+      if (!normType) return;
+      if (streamedCards.some((c) => c.type === normType)) return;
+      const sp = card && card.suggestedProduct;
+      const matchedProd = (sp && sp.id && toolProducts.find((p) => p.id === sp.id))
+        || toolProducts[0]
+        || null;
+      const cardOpts = sp ? {
+        productId: sp.id || undefined,
+        productName: sp.name || undefined,
+        productPrice: sp.price || undefined,
+        productCategory: sp.category || (matchedProd && (matchedProd.category || matchedProd.categoryId)) || undefined,
+      } : (matchedProd ? {
+        productId: matchedProd.id || undefined,
+        productName: matchedProd.name || undefined,
+        productPrice: matchedProd.price || matchedProd.displayPriceText || undefined,
+        productCategory: matchedProd.category || matchedProd.categoryId || undefined,
+      } : {});
+      streamedCards.push({ type: normType, cardOpts });
+    };
 
     const handlers = {
       onStatus: () => {},
       onThinking: () => setTypingHint(''),
       onTool: (name, products) => {
-        setTypingHint(TOOL_HINT[name] || '正在想办法…');
+        setTypingHint(TOOL_HINT[name] || (isDeCute() ? '正在为您检索信息…' : '正在想办法…'));
         if (Array.isArray(products) && products.length) toolProducts.push(...products);
       },
       onCard: (card) => {
-        if (card && (card.type || card.cardType)) streamedCard = card.type || card.cardType;
+        pushStreamedCard(card);
       },
       onDelta: async (delta) => { if (!stopped) { collected.full += delta; await streamPush(delta); } },
-      onDone: (reply) => { if (reply) collected.full = reply; },
+      onDone: (reply, ev) => {
+        if (reply) collected.full = reply;
+        if (ev && Array.isArray(ev.cards)) ev.cards.forEach(pushStreamedCard);
+      },
       onError: (msg) => { if (msg) streamError = String(msg); },
     };
 
@@ -1176,6 +1423,12 @@ export function initChat(ctx) {
         });
         const data = await Promise.race([ctx.api.chatGuide(t, recentHistory()), guard]);
         collected.full = (data && data.reply) || '';
+        if (data && Array.isArray(data.products) && data.products.length) {
+          toolProducts.push(...data.products);
+        }
+        if (data && Array.isArray(data.cards)) {
+          data.cards.forEach(pushStreamedCard);
+        }
       }
 
       clearTimeout(timer);
@@ -1187,19 +1440,25 @@ export function initChat(ctx) {
         hideTyping();
         if (streamed.trim()) { remember('ai', streamed); appendAi(streamed, { products: toolProducts }); }
         else remember('ai', '（回答被打断）');
-        ctx.toast(`已经让${ipName()}停下了`);
+        ctx.toast(isDeCute() ? '已暂停当前回复' : `已经让${ipName()}停下了`);
         return;
       }
 
       const streamed = closeStreamBubble();
       const finalText = (collected.full.trim() ? collected.full : streamed).trim();
-      if (!finalText) throw new Error(`${ipName()}没说出话来，再试一次`);
+      if (!finalText) {
+        throw new Error(isDeCute()
+          ? '暂未收到有效回复，请您再说明一次您的需求。'
+          : `${ipName()}没说出话来，再试一次`);
+      }
       remember('ai', finalText);
-      const intentCard = streamedCard || detectIntentCard(t);
+      const cardsToRender = streamedCards.length
+        ? streamedCards
+        : detectIntentCards(t).map((type) => ({ type, cardOpts: {} }));
       appendAi(finalText, {
         followups: pickFollowups(t, finalText),
         products: toolProducts,
-        cardType: intentCard,
+        cards: cardsToRender,
       });
     } catch (err) {
       clearTimeout(timer);
@@ -1209,8 +1468,15 @@ export function initChat(ctx) {
       hideTyping();
       if (stopped) {
         if (streamed.trim()) { remember('ai', streamed); appendAi(streamed, { products: toolProducts }); }
-        else { remember('ai', '（回答被打断）'); appendAi(`（${ipName()}说到这里被打断了，你接着问就行）`); }
-        if (!/等太久/.test((err && err.message) || '')) ctx.toast(`已经让${ipName()}停下了`);
+        else {
+          remember('ai', '（回答被打断）');
+          appendAi(isDeCute()
+            ? '（当前回复已暂停，您可继续说明需求）'
+            : `（${ipName()}说到这里被打断了，你接着问就行）`);
+        }
+        if (!/等太久/.test((err && err.message) || '')) {
+          ctx.toast(isDeCute() ? '已暂停当前回复' : `已经让${ipName()}停下了`);
+        }
       } else {
         const reason = streamError || ctx.humanError(err);
         ctx.toast(reason);

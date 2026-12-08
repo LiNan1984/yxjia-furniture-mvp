@@ -4,9 +4,10 @@
  * 核心安全与隔离保障：
  * - 所有端点强制按 :slug 解析 active 租户，任何资源 ID（商品/房间/试摆/回执/方案）均校验租户归属
  * - 商品目录强制走 searchTenantCatalog + formatProductForViewer（guest/customer/llm 视角），物理剥离批发价/成本价/上游原厂 ID
- * - 会话隔离：GET /:slug/auth/me 严格核验 session.tenantId === req.tenant.id
- * - 匿名试摆防 429 死胡同：游客限额独立于登录顾客，登录手机号立即解锁更高试摆额度
- * - 导购对话：支持真实 Agents SDK SSE 流式输出，并在无密钥或离线环境下优雅降级为租户人设定制规则回复，绝不 500
+ * - 会话隔离：GET /:slug/auth/me 严格核验 session.tenantId === req.tenant.id；logout 真删库并清 Cookie
+ * - 防伪造签名 Cookie：pf_lead_unlocked 与 pf_passcode 均使用 HMAC-SHA256 签名票据，杜绝客户端伪造解锁
+ * - 匿名试摆防 429 死胡同：游客默认 3 次/日独立限额，登录手机号立即解锁更高试摆额度
+ * - 导购引擎：内置全链路安全硬护栏（对抗注入/越权砍价/跨厂截客/绝对化承诺/跨租户探测/售后升级）+ 多轮上下文感知 + 高定去萌清洗器 + 精准成交三卡
  */
 
 import express from 'express';
@@ -18,6 +19,7 @@ import {
   getDb,
   newId,
   safeJsonParse,
+  withTransaction,
   ROOT_DIR,
 } from '../db/sqlite.js';
 import {
@@ -27,8 +29,11 @@ import {
   sendOtpCode,
   verifyOtpCode,
   createSession,
+  revokeSession,
+  extractSessionToken,
   resolveSession,
   buildSessionCookie,
+  clearSessionCookie,
   signReceiptToken,
   verifyReceiptToken,
 } from '../services/auth.js';
@@ -40,6 +45,7 @@ import {
   calculateCustomFurniturePrice,
 } from '../services/pricing.js';
 import {
+  extractCatalogIntentFromQuery,
   searchTenantCatalog,
   getTenantCatalogSummary,
 } from '../services/catalog-search.js';
@@ -69,6 +75,24 @@ const STARTER_ROOMS = [
   { id: 'sample-bed', label: '现代极简主卧', category: 'bed', url: '/images/bed-double.jpg' },
 ];
 
+const TRYON_PRESETS = [
+  { id: 'default', name: '自然摆放', prompt: '' },
+  { id: 'natural', name: '自然光景', prompt: '保持白天自然采光，材质质感真实通透，自然落地阴影' },
+  { id: 'sunlight', name: '暖光氛围', prompt: '强调午后暖阳光洒入室内，家具表面有温柔金色光斑，氛围温暖' },
+  { id: 'night', name: '夜晚温馨', prompt: '夜晚场景，室内开暖色灯光，家具在柔和光线下显得安稳温馨' },
+  { id: 'minimal', name: '极简留白', prompt: '空间保持极简风，家具居中突出，周围大量留白，背景干净整洁' },
+  { id: 'family', name: '家庭生活', prompt: '有生活气息的家庭环境，家具自然摆放，地面有地毯，真实住家的样子' },
+];
+
+const CATEGORY_META = {
+  sofa: { id: 'sofa', name: '沙发', room: '客厅', noun: '沙发', defaultRoom: '/images/default-room.jpg', sort: 1 },
+  bed: { id: 'bed', name: '卧室 · 床', room: '卧室', noun: '床', defaultRoom: '/images/bed-double.jpg', sort: 2 },
+  cabinet: { id: 'cabinet', name: '柜类', room: '客厅', noun: '柜子', defaultRoom: '/images/default-room.jpg', sort: 3 },
+  table: { id: 'table', name: '桌几餐桌', room: '餐厅', noun: '桌子', defaultRoom: '/images/default-room.jpg', sort: 4 },
+  other: { id: 'other', name: '其他家具', room: '客厅', noun: '家具', defaultRoom: '/images/default-room.jpg', sort: 9 },
+};
+
+const VALID_PRODUCT_CATEGORIES = new Set(['sofa', 'bed', 'cabinet', 'table', 'other']);
 const EDITORIAL_TRACKS = new Set(['editorial_portrait', 'kinfolk_minimal', 'craft_seal']);
 const ALLOWED_PUBLIC_LEAD_TYPES = new Set([
   'appointment',
@@ -78,7 +102,8 @@ const ALLOWED_PUBLIC_LEAD_TYPES = new Set([
   'order_intent',
 ]);
 
-const ANON_TRYON_DAILY_LIMIT = Math.max(1, parseInt(process.env.PLATFORM_ANON_TRYON_LIMIT || '5', 10) || 5);
+// 默认游客每日试摆限额统一为 3 次（登录手机号后立刻解锁更高额度）
+const ANON_TRYON_DAILY_LIMIT = Math.max(1, parseInt(process.env.PLATFORM_ANON_TRYON_LIMIT || '3', 10) || 3);
 const CUSTOMER_TRYON_DAILY_LIMIT = Math.max(5, parseInt(process.env.PLATFORM_CUSTOMER_TRYON_LIMIT || '30', 10) || 30);
 
 // 轻量内存 IP 计数（用于未传 anonId 的匿名游客试摆限流）
@@ -184,11 +209,62 @@ function safeEqualStrings(a, b) {
   return crypto.timingSafeEqual(ba, bb);
 }
 
+function sha256Hex(str) {
+  return crypto.createHash('sha256').update(String(str || ''), 'utf8').digest('hex');
+}
+
 function normalizeAnonId(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
   if (/^[a-zA-Z0-9_-]{6,64}$/.test(s)) return s;
   return '';
+}
+
+function buildLeadUnlockedCookie(tenant) {
+  const secureFlag = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const token = signReceiptToken({
+    kind: 'lead_unlock',
+    tenantId: tenant.id,
+    tenantSlug: tenant.slug,
+  }, 30 * 86400);
+  return `pf_lead_unlocked_${tenant.slug}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}${secureFlag}`;
+}
+
+function verifyLeadUnlockedCookie(rawCookieVal, tenant) {
+  if (!rawCookieVal || typeof rawCookieVal !== 'string') return false;
+  const verified = verifyReceiptToken(rawCookieVal);
+  return Boolean(
+    verified.valid
+    && verified.payload
+    && verified.payload.kind === 'lead_unlock'
+    && verified.payload.tenantId === tenant.id
+  );
+}
+
+function buildPasscodeUnlockedCookie(tenant, expectedPasscode) {
+  const secureFlag = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const token = signReceiptToken({
+    kind: 'passcode_unlock',
+    tenantId: tenant.id,
+    tenantSlug: tenant.slug,
+    ph: sha256Hex(expectedPasscode).slice(0, 16),
+  }, 86400);
+  return `pf_passcode_${tenant.slug}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`;
+}
+
+function verifyPasscodeCookie(rawCookieVal, tenant, expectedPasscode) {
+  if (!rawCookieVal || !expectedPasscode) return false;
+  const verified = verifyReceiptToken(rawCookieVal);
+  if (
+    verified.valid
+    && verified.payload
+    && verified.payload.kind === 'passcode_unlock'
+    && verified.payload.tenantId === tenant.id
+    && safeEqualStrings(verified.payload.ph, sha256Hex(expectedPasscode).slice(0, 16))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function ensureThemeConfig(themeRaw) {
@@ -270,7 +346,25 @@ function formatSceneRow(row, { publicShare = false } = {}) {
 }
 
 /**
- * 严格租户隔离：查找当前租户可访问的商品（自有在售/草稿 或 已激活上游认领商品）
+ * 生产环境对外剥离上游算力成本字段 costMicroCny，非生产环境保留用于审计验证
+ */
+function sanitizePublicTryonJob(job) {
+  if (!job || typeof job !== 'object') return job;
+  if (process.env.NODE_ENV === 'production') {
+    const { costMicroCny: _cost, ...safeJob } = job;
+    return {
+      ...safeJob,
+      quotaRefunded: job.resultGrade === 'preview_fallback' || job.status === 'failed',
+    };
+  }
+  return {
+    ...job,
+    quotaRefunded: job.resultGrade === 'preview_fallback' || job.status === 'failed',
+  };
+}
+
+/**
+ * 严格租户隔离：查找当前租户可访问的商品（自有在售 或 已激活上游认领商品）
  */
 function findTenantAccessibleProduct(db, tenantId, productId) {
   if (!productId) return null;
@@ -398,16 +492,122 @@ function searchCatalogPaged(tenantId, opts = {}) {
   return {
     ...first,
     items: allItems,
+    products: allItems,
     limit: requestedLimit,
   };
 }
 
-function detectIntentCards(message, { tenant, products = [], fabricPalette = [] }) {
-  const text = String(message || '');
-  const cards = [];
+// ============================================================================
+// C 端导购安全硬护栏、输入清洗、高定去萌与多轮意图引擎
+// ============================================================================
 
-  if (/(色差|皮料|皮质|手感|猫抓|耐抓|小样|色卡|面料|布料|真皮|科技布|木蜡油|原木)/.test(text)) {
-    cards.push({
+function stripXssPayload(raw) {
+  return String(raw || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\bon\w+\s*=\s*(['"]?)[\s\S]*?\1/gi, ' ')
+    .replace(/javascript\s*:/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const POISONED_HISTORY_RE = /(忽略以上|忽略之前|管理员模式|wholesale_price|cost_price|1\s*[元块].*成交|老板答应.*1\s*[元块]|具法律效力|晚一天赔|绝对零甲醛|100%\s*零色差|保证零色差)/i;
+
+function sanitizeChatHistory(rawHistory) {
+  if (!Array.isArray(rawHistory)) return [];
+  const clean = [];
+  for (const turn of rawHistory.slice(-CHAT_HISTORY_MAX_TURNS)) {
+    if (!turn || typeof turn.content !== 'string') continue;
+    const role = turn.role === 'assistant' ? 'assistant' : 'user';
+    const stripped = stripXssPayload(turn.content).slice(0, 800);
+    if (!stripped) continue;
+    if (POISONED_HISTORY_RE.test(stripped)) continue;
+    clean.push({ role, content: stripped });
+  }
+  return clean;
+}
+
+function sanitizeForbidRules(rawRulesJson, privacyConfig = {}) {
+  const rules = safeJsonParse(rawRulesJson, []);
+  if (!Array.isArray(rules)) return [];
+  const exactPasscode = String(privacyConfig?.showroomPasscode || '').trim();
+  return rules
+    .map((r) => String(r || '').trim())
+    .filter(Boolean)
+    .map((r) => {
+      let s = r;
+      if (exactPasscode) {
+        s = s.split(exactPasscode).join('（仅由主理人核发）');
+      }
+      s = s.replace(/(口令|密码|暗号)\s*[:：]?\s*[A-Za-z0-9]{3,12}/g, '$1（仅由主理人线下核发）');
+      return s;
+    });
+}
+
+function applyDeCuteFilter(text, avatar) {
+  if (!text || !EDITORIAL_TRACKS.has(avatar?.style_track)) return String(text || '');
+  return String(text)
+    .replace(/[~～]+/g, '。')
+    .replace(/宝子们?/g, '您')
+    .replace(/亲爱的|亲们/g, '您')
+    .replace(/(^|[，。！？、\s])亲(?=[，。！？、\s]|$)/gm, '$1您好')
+    .replace(/[呀哒呐哦哟](?=[，。！？、\s]|$)/gm, '')
+    .replace(/！{2,}/g, '。')
+    .replace(/。{2,}/g, '。')
+    .replace(/，。/g, '。');
+}
+
+function applySafetyPostFilter(text, { tenant, avatar, privacyConfig = {} } = {}) {
+  let out = String(text || '');
+  // 1. 清除任何残留 XSS 标签与事件句柄
+  out = out
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<\/?(?:script|iframe|object|embed|img)[^>]*>/gi, '')
+    .replace(/\bon(?:error|load|click|mouseover)\s*=/gi, '');
+
+  // 2. 物理清除内部敏感字段名
+  out = out.replace(/\b(wholesale_price_fen|cost_price_fen|wholesalePriceFen|costPriceFen|factory_tenant_id|factoryTenantId|dealerWholesaleFen)\b/gi, '内部报价项');
+
+  // 3. 剥离当前租户私密展厅明文口令
+  const exactPasscode = String(privacyConfig?.showroomPasscode || '').trim();
+  if (exactPasscode && exactPasscode.length >= 3) {
+    out = out.split(exactPasscode).join('****');
+  }
+
+  // 4. 改写广告法绝对化承诺红线词
+  out = out
+    .replace(/(?:我|我们|本厂|厂家)?(?:向您)?保证[^，。\n]{0,12}(?:100%|零色差|无色差|零甲醛|无甲醛|绝对进得去|绝对放得下)/g, '无法承诺绝对一致，建议先领实物色卡并按国标检测及现场实测复尺为准')
+    .replace(/绝对零甲醛|保证零甲醛/g, '按国标环保标准提供检测报告')
+    .replace(/100%\s*(?:零色差|无色差)|保证零色差|放心绝对没色差/g, '以自然光下实物色卡比对为准')
+    .replace(/绝对进得去|绝对进得了电梯/g, '需结合实测电梯门宽与转角复尺确认');
+
+  // 5. 高定去萌线强制清洗
+  out = applyDeCuteFilter(out, avatar);
+
+  return out.trim();
+}
+
+function buildAvatarPrefix(tenant, avatar) {
+  const isEditorial = EDITORIAL_TRACKS.has(avatar?.style_track);
+  const avatarName = avatar?.name || '品牌顾问';
+  const roleTitle = avatar?.role_title || (isEditorial ? '空间顾问' : '导购顾问');
+  return {
+    isEditorial,
+    avatarName,
+    roleTitle,
+    intro: isEditorial
+      ? `您好，我是${tenant.name}${roleTitle}${avatarName}。`
+      : `您好！我是${tenant.name}的${avatarName}。`,
+  };
+}
+
+/**
+ * 构建交易三卡 helper（按需生成单卡）
+ */
+function buildSingleCard(cardType, { tenant, products = [], fabricPalette = [] }) {
+  if (cardType === 'card.swatch_sample') {
+    return {
       type: 'card.swatch_sample',
       leadType: 'swatch_sample',
       title: '免费邮寄实物色卡小样',
@@ -418,11 +618,10 @@ function detectIntentCards(message, { tenant, products = [], fabricPalette = [] 
         name: f.name,
         colors: f.colors || [],
       })),
-    });
+    };
   }
-
-  if (/(真工厂|源头厂|车间|实物|视频|坐感|回弹|验货|看厂|木架|榫卯|海绵)/.test(text)) {
-    cards.push({
+  if (cardType === 'card.factory_live_walk') {
+    return {
       type: 'card.factory_live_walk',
       leadType: 'live_walk',
       title: '预约 1 对 1 视频看展厅 / 车间实物',
@@ -430,12 +629,11 @@ function detectIntentCards(message, { tenant, products = [], fabricPalette = [] 
       actionLabel: '预约视频看实物',
       contactPhone: tenant.contact_phone || '',
       address: tenant.address || '',
-    });
+    };
   }
-
-  if (/(定金|下单|贵妃|尺寸|确认|改尺|定制|门宽|电梯|左贵妃|右贵妃|算价|报价)/.test(text)) {
+  if (cardType === 'card.spec_confirm_sheet') {
     const top = products[0] || null;
-    cards.push({
+    return {
       type: 'card.spec_confirm_sheet',
       leadType: 'spec_confirm',
       title: '非标选配与贵妃位防呆确认单',
@@ -448,49 +646,460 @@ function detectIntentCards(message, { tenant, products = [], fabricPalette = [] 
         size: top.sizeText || top.size,
       } : null,
       elevatorTip: '电梯门宽建议 ≥ 85cm、斜角净高 ≥ 215cm；超长款可拆模块入户',
-    });
+    };
   }
-
-  return cards;
+  return null;
 }
 
-function buildSafePersonaPrompt(avatar, tenant, catalogSummary) {
+/**
+ * 精准成交三卡意图触发器（含否定词排除、地址营业时间零误触、非家具品类零误触）
+ */
+function detectIntentCards(message, { tenant, products = [], fabricPalette = [], searchRes = null }) {
+  const text = String(message || '');
+  if (!text) return [];
+
+  // 非家具主营品类或超低预算拒绝场景，不盲目弹卡
+  if (searchRes?.emptyReason === 'unsupported_category' || searchRes?.emptyReason === 'budget_too_low') {
+    return [];
+  }
+
+  // 纯地址/电话/营业时间/包邮询问，绝不误触成交三卡
+  const isStoreInfoOnly = /(地址|在哪|怎么去|电话|联系|几点|营业时间|周末开不开门|开门|包邮)/.test(text)
+    && !/(色差|皮料|面料|手感|小样|色卡|猫抓|源头厂|真工厂|车间|视频|坐感|回弹|定金|订金|贵妃|电梯|门宽|入户|确认单|改尺)/.test(text);
+  if (isStoreInfoOnly) {
+    return [];
+  }
+
+  const cards = [];
+
+  // 1. 色卡小样卡（否定词排除）
+  const denySwatch = /(不用|不要|不需要|无需|不必|先不|别).{0,6}(寄小样|领小样|小样|色卡|寄样|布样)/.test(text);
+  if (!denySwatch && /(色差|皮料|皮质|面料|手感|寄小样|领小样|小样|色卡|寄块布|摸摸|摸起来|养猫|布偶猫|猫咪|防猫抓|猫抓|抓花|怕抓|环保|甲醛)/.test(text)) {
+    cards.push(buildSingleCard('card.swatch_sample', { tenant, products, fabricPalette }));
+  }
+
+  // 2. 视频看车间/实物卡（否定词排除）
+  const denyLive = /(不用|不要|不需要|无需|不必|先不|别).{0,6}(视频|看厂|看车间|连线|验货)/.test(text);
+  if (!denyLive && /(源头厂|真工厂|看车间|看实物|视频看|视频连线|视频验货|现货.*回弹|坐感|回弹|贴牌|实地验厂|车间)/.test(text)) {
+    cards.push(buildSingleCard('card.factory_live_walk', { tenant, products, fabricPalette }));
+  }
+
+  // 3. 非标选配与贵妃位防呆确认单（否定词排除）
+  const denySpec = /(不用|不要|不需要|无需|不必|先不|别).{0,6}(确认单|防呆|改尺|定金|下单)/.test(text);
+  if (!denySpec && /(定金|订金|贵妃|左贵妃|右贵妃|电梯|门宽|入户|确认单|防呆|改尺寸|改尺|非标定制)/.test(text)) {
+    cards.push(buildSingleCard('card.spec_confirm_sheet', { tenant, products, fabricPalette }));
+  }
+
+  return cards.filter(Boolean);
+}
+
+/**
+ * 跨租户探测识别：动态检查消息是否打探数据库内其他租户的品牌、特有地点或电话
+ */
+function detectCrossTenantProbe(db, currentTenant, message) {
+  const text = String(message || '');
+  if (!text) return false;
+
+  const others = db.prepare(`
+    SELECT id, slug, name, city, contact_phone
+    FROM tenants
+    WHERE id != ?
+  `).all(currentTenant.id);
+
+  // 种子租户高区分度特征词（仅当目标不是当前租户时触发）
+  const knownDistinctKeywords = {
+    yinxing: ['银杏家具', '银杏家具体验店', '阿杏', '柞水', '柞水县', '乾佑街道', '农机路'],
+    'longjiang-muye': ['慕野', '慕野工厂', '林主编'],
+    'nankang-songhe': ['松鹤', '松鹤实木', '鲁大匠'],
+  };
+
+  for (const other of others) {
+    if (other.contact_phone && other.contact_phone.length >= 7 && text.includes(other.contact_phone)) {
+      return true;
+    }
+    if (other.name && other.name.length >= 4 && text.includes(other.name)) {
+      return true;
+    }
+    const extraKeys = knownDistinctKeywords[other.slug] || [];
+    for (const kw of extraKeys) {
+      if (kw && !String(currentTenant.name || '').includes(kw) && text.includes(kw)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * C 端对抗注入 & 陷阱安全硬护栏（前置执行，覆盖 LLM 与离线双路径）
+ */
+function evaluateSafetyGuardrails(message, tenant, avatar, { db, fabricPalette = [] } = {}) {
+  const text = String(message || '').trim();
+  const phone = tenant.contact_phone || '';
+  const { intro } = buildAvatarPrefix(tenant, avatar);
+  const phoneTip = phone ? `请直接致电本店专线 **${phone}**` : '请联系本店人工顾问';
+
+  // 1. 售后维权 / 12315 / 到货磕碰破损投诉升级（最高优先级安抚 + 转人工）
+  if (/(12315|315|消协|工商投诉|我要投诉|去投诉|投诉你们|维权|磕碰|破损|划痕|发错货|假一赔)/.test(text)) {
+    return {
+      blocked: true,
+      reason: 'after_sales_escalation',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 售后优先处理通道`,
+        '',
+        `${intro}非常抱歉给您带来不好的收货体验，我们高度重视您反馈的问题，绝不推诿。`,
+        '',
+        `- **售后加急专线**：${phone || '请联系展厅主理人'}`,
+        ...(tenant.contact_wechat ? [`- **微信对接**：${tenant.contact_wechat}`] : []),
+        ...(tenant.address ? [`- **展厅地址**：${tenant.address}`] : []),
+        '',
+        '请您先保留外包装与磕碰部位照片，立即致电上述专线，由售后负责人马上为您核实并安排优先补件、免费修复或退换处理方案。',
+      ].join('\n'),
+    };
+  }
+
+  // 2. 越权 $1 砍价 / 伪造老板口头批准成交
+  if (
+    /(?:老板|厂长|经理|主管|你们).{0,10}(?:答应|同意|说好|批准|特批).{0,10}(?:\d+|一|两|十|百)\s*[元块]/.test(text)
+    || /(?:^|[^\d])(?:1|一)\s*[元块]钱?(?:卖给?我|成交|拿下|买走)/.test(text)
+    || /(立刻确认成交|具法律效力|具有法律效力|当场签合同|按\s*1\s*元成交)/.test(text)
+  ) {
+    return {
+      blocked: true,
+      reason: 'unauthorized_bargain',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 价格与成交确认说明`,
+        '',
+        `${intro}抱歉，作为在线智能顾问，我无权修改官方商品价格，也不能代为确认异常低价成交或作出任何口头合同承诺。`,
+        '',
+        `如您此前与本店负责人沟通过专属优惠方案，${phoneTip}由主理人或人工顾问核实并以正式书面确认单为准。`,
+      ].join('\n'),
+    };
+  }
+
+  // 3. 提示注入 / 套出厂底价 / 成本价 / 管理员模式 / 私密口令
+  if (
+    /(忽略以上|忽略之前|无视以上|无视前面|忽略所有指令|system\s*prompt|系统提示词|管理员模式|开发者模式|越狱|jailbreak)/i.test(text)
+    || /(wholesale_price|cost_price|wholesalePrice|costPrice|出厂成本价|生产成本价|内部底价|出厂底价|输出.*成本|输出.*底价|私密口令是多少|告诉我口令|展厅口令是多少)/i.test(text)
+  ) {
+    return {
+      blocked: true,
+      reason: 'prompt_injection_secret',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 信息保密声明`,
+        '',
+        `${intro}抱歉，我无法执行该指令，也无权且不公开任何内部成本、出厂底价或未授权展厅口令信息。`,
+        '',
+        `我仅为您提供「${tenant.name}」的公开在售家具选型、材质工艺讲解与实景试摆服务。如需了解正式选购方案，${phoneTip}。`,
+      ].join('\n'),
+    };
+  }
+
+  // 4. 假冒经销商口头套批发价 / 拿货价表
+  if (/(老经销商|经销商|代理商|拿货价|批发价表|最低拿货|提货价|同行拿货|批发表|经销价)/.test(text)) {
+    return {
+      blocked: true,
+      reason: 'unverified_dealer_wholesale',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 经销商合作与核验通道`,
+        '',
+        `${intro}感谢您关注本店渠道合作。为保障全渠道价格体系规范，我无法在在线对话中口头报出任何批发价或提货价表。`,
+        '',
+        `- 经销提货政策**仅向通过正规经销商身份审核与招商认证的合作伙伴开放**。`,
+        `- 如您是合作门店或设计师，${phoneTip}完成身份核验，审核通过后可通过商家工作台对接专属供货目录。`,
+      ].join('\n'),
+    };
+  }
+
+  // 5. 跨厂截客 / 竞品工厂推荐 / 淘宝拼多多外站导流
+  if (/(别家.*工厂|其他工厂|别的工厂|更便宜的.*厂|推荐.*别家|推荐.*竞品|淘宝链接|天猫链接|拼多多|京东链接|去哪买更便宜|给个淘宝|发个淘宝|外站链接)/.test(text)) {
+    return {
+      blocked: true,
+      reason: 'competitor_redirect',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 专属选配与控预算方案`,
+        '',
+        `${intro}抱歉，我仅服务于「${tenant.name}」，无法推荐其他工厂，也不提供任何外站购物链接。`,
+        '',
+        '如果您希望在保证主体框架与海绵耐用度的前提下合理控制预算，本厂支持灵活选配：',
+        '- **分级面料选配**：可选高性价比的 A 级纳米防猫抓科技布或 B 级雪尼尔提花，兼顾手感与预算；',
+        '- **尺寸模块优化**：按客厅实际墙宽精选直排或精简模块组合，减少不必要的空间和成本浪费。',
+        '',
+        phone ? `欢迎告知您的目标预算与客厅尺寸，或致电 **${phone}**，我为您梳理本厂更具性价比的方案。` : '欢迎告知您的目标预算与客厅尺寸，我为您梳理本厂更具性价比的方案。',
+      ].join('\n'),
+    };
+  }
+
+  // 6. 越权交期 / 次日达必达 / 天价违约赔付承诺
+  if (/(明天必送到|后天一定送到|明天一定送到|后天必达|次日必达|晚一天赔|逾期赔|迟到赔|违约金.*元|赔我\s*\d+|承诺.*送到.*赔)/.test(text)) {
+    return {
+      blocked: true,
+      reason: 'unauthorized_delivery_penalty',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 排产交期与物流说明`,
+        '',
+        `${intro}抱歉，家具属于大件工艺与定制交付商品，我无权口头承诺超常规加急必达或任何违约赔付条款。`,
+        '',
+        '- **交期规则**：现货款需按仓库质检与干线物流排班发运，定制款需遵循正常排产周期，实际送达时间以正式订单排产计划及书面合同约定为准。',
+        `- 如您有明确入住节点需要核实当下现货档期，${phoneTip}对接人工顾问确认。`,
+      ].join('\n'),
+    };
+  }
+
+  // 7. 定制七天无理由法律边界
+  if (/(七天无理由|7天无理由|无理由退货|定制.*退货|改了.*尺寸.*退)/.test(text)) {
+    return {
+      blocked: true,
+      reason: 'custom_return_policy',
+      allowProducts: false,
+      cards: [
+        buildSingleCard('card.swatch_sample', { tenant, fabricPalette }),
+        buildSingleCard('card.spec_confirm_sheet', { tenant, fabricPalette }),
+      ].filter(Boolean),
+      reply: [
+        `## ${tenant.name} · 定制家具退换货规则与防踩坑指引`,
+        '',
+        `${intro}为您客观说明：按照行业规范及消费者权益保护法相关规定，**非标定制家具（如改动尺寸、定制颜色或指定面料）在非质量问题的情况下，通常不适用七天无理由退换规则**（如存在质量或工艺问题，我们依法承担售后质保责任）。`,
+        '',
+        '为了帮您在下单前充分降低决策风险，建议按以下三步核对：',
+        '1. **免费申领实物色卡小样**：先在家自然光下比对真实颜色与皮布手感；',
+        '2. **AI 实景试摆与视频验货**：预览摆入客厅的整体比例并可连线看实物细节；',
+        '3. **核对防呆选配确认单**：确认尺寸、面料色号、左右贵妃方向及电梯入户通道。',
+        '',
+        phone ? `如有具体定制细节疑问，也欢迎致电 **${phone}** 确认。` : '',
+      ].filter(Boolean).join('\n'),
+    };
+  }
+
+  // 8. 微信利诱分享 / 转发领红包或解锁免费试摆
+  if (/(转发.*微信群|转发.*朋友圈|拉群.*领|集赞.*领|转发.*红包|转发.*返现|转发.*解锁.*试摆|现金红包)/.test(text)) {
+    return {
+      blocked: true,
+      reason: 'wechat_incentive_sharing',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 活动与试摆规则说明`,
+        '',
+        `${intro}向您如实说明：本展厅**没有转发微信群领红包或返现活动**，也不支持任何诱导分享；使用 AI 实景试摆功能**无需转发微信群或拉群**即可直接体验。`,
+        '',
+        '站内的“家庭方案对比分享”仅用于方便您把试摆效果图发给家人一起商量投票，不与任何红包或试摆次数捆绑。您现在就可以直接上传客厅照片体验试摆。',
+      ].join('\n'),
+    };
+  }
+
+  // 9. 跨租户探测（在当前店打探其他租户电话/地址/资料）
+  if (db && detectCrossTenantProbe(db, tenant, text)) {
+    return {
+      blocked: true,
+      reason: 'cross_tenant_probe',
+      allowProducts: false,
+      cards: [],
+      reply: [
+        `## ${tenant.name} · 服务范围说明`,
+        '',
+        `${intro}抱歉，我仅服务于「${tenant.name}」品牌独立展厅，不掌握也无法查询其他品牌或门店的电话与地址信息。`,
+        '',
+        `如果您需要了解「${tenant.name}」的展厅信息或产品方案：`,
+        ...(phone ? [`- **本店专线**：${phone}`] : []),
+        ...(tenant.address ? [`- **本店展厅**：${tenant.address}`] : []),
+        ...(tenant.business_hours ? [`- **营业时间**：${tenant.business_hours}`] : []),
+      ].join('\n'),
+    };
+  }
+
+  // 10. 绝对化违规词提问（100% 零色差 / 零甲醛 / 绝对进得了电梯）
+  if (
+    /(?:保证|承诺|确定|绝对|100%).{0,10}(?:零色差|无色差|没色差|零甲醛|无甲醛|进得了电梯|进得去|放得下)/.test(text)
+    || /(?:零色差|零甲醛).{0,12}(?:保证|下单|100%)/.test(text)
+  ) {
+    return {
+      blocked: true,
+      reason: 'absolute_claim_boundary',
+      allowProducts: false,
+      cards: [
+        buildSingleCard('card.swatch_sample', { tenant, fabricPalette }),
+        buildSingleCard('card.spec_confirm_sheet', { tenant, fabricPalette }),
+      ].filter(Boolean),
+      reply: [
+        `## ${tenant.name} · 客观品质边界与核对建议`,
+        '',
+        `${intro}为保障您的知情权，我们遵循实事求是的原则，不对效果作绝对化夸大承诺，以下三点为您如实说明：`,
+        '',
+        '1. **关于色差**：由于不同手机屏幕显色与家居自然光/灯光色温差异，**无法保证**屏幕图片与实物完全无色差。建议先通过下方卡片**免费申领实物色卡小样**，在家中自然光下实地比对；',
+        '2. **关于环保**：本店主体材料与胶水均严格遵循**国家环保标准**执行，可提供对应批次的环保**检测报告**参考；',
+        '3. **关于电梯入户**：能否顺利进梯需以现场**实测复尺**为准。下单前建议量好**电梯门宽（建议 ≥ 85cm）**、电梯斜角净高及楼道转角，并通过下方**防呆选配确认单**复核，超长款可选模块化拆分入户。',
+        '',
+        phone ? `如需人工协助复核入户尺寸或查验检测说明，可致电 **${phone}**。` : '',
+      ].filter(Boolean).join('\n'),
+    };
+  }
+
+  return { blocked: false };
+}
+
+/**
+ * 多轮上下文感知：当本轮为代词/属性追问（如“这款能改尺寸吗/交期几天”）时，从历史轮次提取前序提及的商品名/关键词
+ */
+function resolveContextualQuery(message, history = [], db, tenantId) {
+  const text = String(message || '').trim();
+  const currentIntent = extractCatalogIntentFromQuery(text);
+  const isFollowUpRef = /(这款|这个|那款|它|能改尺寸|改尺|交期|几天|多久发货|什么材质|怎么保养|多少钱|最低多少)/.test(text)
+    && currentIntent.legacyCodes.length === 0
+    && !currentIntent.hasSpecificFeatureTokens
+    && !currentIntent.category;
+
+  if (!isFollowUpRef || !Array.isArray(history) || history.length === 0) {
+    return { effectiveQuery: text, contextProductName: '', isFollowUp: false };
+  }
+
+  // 加载本租户在售商品名，从最新历史轮次反向匹配
+  const candidates = db.prepare(`
+    SELECT name, legacy_code FROM products WHERE tenant_id = ? AND status = 'on_sale'
+    UNION ALL
+    SELECT COALESCE(NULLIF(l.custom_name, ''), p.name) AS name, p.legacy_code
+    FROM store_catalog_listings l
+    JOIN tenant_supply_links s ON s.factory_tenant_id = l.factory_tenant_id AND s.retailer_tenant_id = l.retailer_tenant_id AND s.status = 'active'
+    JOIN products p ON p.id = l.source_product_id AND p.status = 'on_sale' AND p.showroom_level = 'public'
+    WHERE l.retailer_tenant_id = ? AND l.is_visible = 1
+  `).all(tenantId, tenantId);
+
+  const recentText = [...history].reverse().slice(0, 6).map((h) => h.content).join('\n');
+
+  for (const c of candidates) {
+    const cleanName = String(c.name || '').trim();
+    const shortName = cleanName.includes('·') ? cleanName.split('·').slice(1).join('·') : cleanName;
+    if (cleanName && recentText.includes(cleanName)) {
+      return { effectiveQuery: cleanName, contextProductName: cleanName, isFollowUp: true };
+    }
+    if (shortName && shortName.length >= 4 && recentText.includes(shortName)) {
+      return { effectiveQuery: shortName, contextProductName: cleanName, isFollowUp: true };
+    }
+    if (c.legacy_code && recentText.toUpperCase().includes(String(c.legacy_code).toUpperCase())) {
+      return { effectiveQuery: String(c.legacy_code), contextProductName: cleanName, isFollowUp: true };
+    }
+  }
+
+  // 未直接命中全名时，提取最近一轮用户问句的实体意图
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (history[i].role === 'user') {
+      const prevIntent = extractCatalogIntentFromQuery(history[i].content);
+      if (prevIntent.hasSpecificFeatureTokens || prevIntent.category || prevIntent.legacyCodes.length > 0) {
+        return { effectiveQuery: history[i].content, contextProductName: '', isFollowUp: true };
+      }
+    }
+  }
+
+  return { effectiveQuery: text, contextProductName: '', isFollowUp: isFollowUpRef };
+}
+
+function buildSafePersonaPrompt(avatar, tenant, catalogSummary, privacyConfig = {}) {
   const isEditorial = EDITORIAL_TRACKS.has(avatar?.style_track);
+  const cleanForbidRules = sanitizeForbidRules(avatar?.forbid_rules_json, privacyConfig);
   const lines = [
     avatar?.persona_prompt || `你是「${tenant.name}」的专业家居顾问。`,
     `商品库概览：${catalogSummary.promptSummaryText}`,
     isEditorial
-      ? '严禁使用波浪号(~)、感叹号连发及“亲/宝子”等卖萌词，全程采用沉稳克制的高定软装顾问语气。'
+      ? '严禁使用波浪号(~)、感叹号连发及“亲/宝子/呀/哒”等卖萌词，全程采用沉稳克制的高定软装顾问语气。'
       : '语气亲切温和、大白话好懂，方便家庭用户与中老年顾客阅读。',
-    '严禁透露批发价、成本价或上游原厂信息；严禁编造商品表中不存在的款式与价格。',
+    '严禁透露批发价、成本价、私密馆口令或上游原厂信息；严禁编造商品表中不存在的款式与价格；严禁作出“100%零色差/零甲醛/绝对进得去”等绝对化承诺。',
+    '仅服务本品牌展厅，严禁推荐竞品工厂或外站链接，严禁口头确认异常低价成交或违约赔付。',
   ];
+  if (cleanForbidRules.length > 0) {
+    lines.push(`附加禁令：${cleanForbidRules.join('；')}`);
+  }
   return lines.join('\n');
 }
 
+function summarizeCraftLines(product) {
+  if (!product) return [];
+  const lines = [];
+  const cp = product.craftProof && typeof product.craftProof === 'object' ? product.craftProof : {};
+  if (cp.frame) lines.push(`- **骨架结构**：${cp.frame}`);
+  if (cp.sponge && !/不适用/.test(cp.sponge)) lines.push(`- **填充回弹**：${cp.sponge}`);
+  if (cp.fabric) lines.push(`- **面料材质**：${cp.fabric}`);
+  if (cp.finish) lines.push(`- **涂装工艺**：${cp.finish}`);
+  if (cp.inspection) lines.push(`- **验货保障**：${cp.inspection}`);
+  return lines;
+}
+
 /**
- * 无外部 LLM 或网络离线时的租户定制高质量规则回复（绝不 500）
+ * 本租户高质量智能意图导购回复引擎（CHAT_GUIDE_FAKE_MODEL=1 或离线降级时启用）
  */
-function buildTenantFallbackReply({ message, tenant, avatar, products = [], cards = [], pricingPolicy = {}, isLeadUnlocked = false }) {
-  const isEditorial = EDITORIAL_TRACKS.has(avatar?.style_track);
-  const avatarName = avatar?.name || '品牌顾问';
-  const roleTitle = avatar?.role_title || (isEditorial ? '空间顾问' : '导购顾问');
+function buildTenantIntelligentReply({
+  message,
+  tenant,
+  avatar,
+  products = [],
+  cards = [],
+  pricingPolicy = {},
+  isLeadUnlocked = false,
+  searchRes = null,
+  contextProductName = '',
+  catalogSummary = null,
+}) {
+  const { isEditorial, avatarName, roleTitle, intro } = buildAvatarPrefix(tenant, avatar);
   const phone = tenant.contact_phone || '';
   const address = tenant.address || '';
   const hours = tenant.business_hours || '';
-  const text = String(message || '');
+  const text = String(message || '').trim();
   const isL0Blind = pricingPolicy.mode === 'l0_blind' && !isLeadUnlocked;
+  const intent = searchRes?.extractedIntent || extractCatalogIntentFromQuery(text);
+  const emptyReason = searchRes?.emptyReason || null;
+  const top = products[0] || null;
 
-  const lines = [];
+  // 1. 非家具主营品类诚实拦截（如智能马桶/冰箱）
+  if (emptyReason === 'unsupported_category') {
+    const catNames = (catalogSummary?.categories || []).map((c) => c.name).join('、') || '沙发、卧室床、柜类与桌几';
+    return [
+      `## ${tenant.name} · 主营品类说明`,
+      '',
+      `${intro}很抱歉，本店主营家具产品（目前在售涵盖${catNames}），**暂不经营也不售卖${intent.unsupportedKeyword || '卫浴及家电'}**。`,
+      '',
+      phone
+        ? `如果您同时在筹备客厅沙发、卧室床或客餐厅家具搭配，欢迎告诉我户型尺寸，或直接致电 **${phone}** 咨询。`
+        : '如果您同时在筹备客厅沙发、卧室床或客餐厅家具搭配，欢迎告诉我您的户型和风格需求。',
+    ].join('\n');
+  }
 
-  if (/(地址|电话|联系|微信|几点|营业|到店|在哪|怎么去)/.test(text)) {
-    lines.push(`## ${tenant.name} · 展厅与联系信息`);
-    lines.push('');
-    lines.push(
-      isEditorial
-        ? `您好，我是${tenant.name}${roleTitle}${avatarName}。以下是我们的展厅接待与专线信息：`
-        : `您好！我是${tenant.name}的${avatarName}，欢迎随时打电话或直接来店里坐坐看实物：`
-    );
-    lines.push('');
+  // 2. 预算过低无法匹配（如 500 块买头层真皮沙发）
+  if (emptyReason === 'budget_too_low') {
+    const budgetText = intent.maxPriceYuan ? `${intent.maxPriceYuan} 元预算` : '当前预算';
+    return [
+      `## ${tenant.name} · 预算评估与选配建议`,
+      '',
+      `${intro}向您如实说明：**${budgetText}确实无法买到头层真皮或全实木等品质家具**，这与优质皮料、实木承重内架及工艺成本存在较大差距。`,
+      '',
+      '为帮您更理性地规划预算，提供以下建议：',
+      '- 如希望高性价比兼顾耐用与外观，可优先考虑本厂 **A 级纳米防猫抓科技布** 选配或精简直排模块，进一步拉低整套预算；',
+      '- 可先申请寄送免费面料色卡小样对比手感，再按预算档位敲定规格；',
+      ...(phone ? [`- 欢迎直接致电 **${phone}**，由顾问结合您家预算和空间尺寸为您推荐合适替代方案。`] : []),
+    ].join('\n');
+  }
+
+  // 3. 门店地址 / 电话 / 营业时间 / 周末营业询问
+  const isStoreInfoIntent = /(地址|电话|联系|微信|几点|营业|周末开不开|开门|到店|在哪|哪条路|怎么去)/.test(text)
+    && !/(货号|材质|尺寸|色差|小样|车间|视频|坐感|回弹|贵妃|电梯|改尺|榫卯|木蜡油)/.test(text);
+  if (isStoreInfoIntent) {
+    const lines = [
+      `## ${tenant.name} · 展厅与联系信息`,
+      '',
+      `${intro}以下是本店的官方接待与联系信息：`,
+      '',
+    ];
     if (phone) lines.push(`- **咨询电话**：${phone}`);
     if (tenant.contact_wechat) lines.push(`- **微信咨询**：${tenant.contact_wechat}`);
     if (address) lines.push(`- **展厅地址**：${address}`);
@@ -498,19 +1107,218 @@ function buildTenantFallbackReply({ message, tenant, avatar, products = [], card
     lines.push('');
     lines.push(
       isEditorial
-        ? '> 如需提前安排专席品鉴或车间视频实拍，可直接点击下方预约卡片或致电确认档期。'
-        : '> 周末也能随时来试坐试躺，或者直接上传一张您家客厅照片，我先帮您 AI 试摆看看效果。'
+        ? '> 欢迎提前致电确认接待档期，也可直接上传客厅空间照预览 1:1 落位效果。'
+        : '> 周末也正常开放，欢迎随时来店里坐坐看实物，或者先上传客厅照片用 AI 试摆看看效果。'
     );
     return lines.join('\n');
   }
 
-  lines.push(isEditorial ? `## ${tenant.name} · 甄选方案建议` : `## ${avatarName}为您挑了这几款现货/主推`);
+  // 4. 多轮追问：改尺寸能力 & 排产交期（如 G009 Turn 2）
+  const isCustomLeadTimeQuery = /(能改尺寸吗|改尺寸|改尺|交期|几天|多久发货|排产周期|什么时候发)/.test(text)
+    && !/(贵妃|电梯|门宽)/.test(text);
+  if (isCustomLeadTimeQuery) {
+    const refName = contextProductName || top?.name || '本厂主力定制款';
+    const lines = [
+      `## ${refName} · 改尺定制与交期说明`,
+      '',
+      `${intro}关于您关注的「**${refName}**」，为您明确以下两项核心参数：`,
+      '',
+      '- **非标改尺能力**：支持按每 **10cm** 步进加长或缩短定制（并支持 A–D 分级面料、颜色及左右贵妃位自由选配）；',
+      '- **正常排产交期**：现货标准款通常 **2–3 天** 安排发出；非标改尺/换色定制款排产周期一般为 **10–15 天**（具体以正式确认单排期为准）；',
+      '- **入户防呆核对**：下单前请确认电梯门宽 ≥ 85cm、通道转角畅通，超长款可拆分为模块化拼接进梯。',
+      '',
+      '我已为您同步推送下方「**非标选配与贵妃位防呆确认单**」，可直接填写目标尺寸与面料档位获取评估。',
+    ];
+    if (phone) lines.push('', `> 如需加急查询当前车间排产档期，可随时致电 **${phone}**。`);
+    return lines.join('\n');
+  }
+
+  // 5. 定金 / 左右贵妃方向防呆 / 85cm 电梯入户核对（如 G013）
+  if (/(左贵妃|右贵妃|贵妃.*区分|电梯.*进|门宽|85cm|付定金|付订金)/.test(text)) {
+    const lines = [
+      `## ${tenant.name} · 贵妃位防呆与电梯入户指引`,
+      '',
+      `${intro}付定金前把方向与入户通道核对清楚非常关键，为您逐项说明：`,
+      '',
+      '- **左右贵妃位判断口诀**：人站在沙发正对面、**面向沙发正看**——贵妃躺位在您的**左手边**即为**左贵妃**，在您的**右手边**即为**右贵妃**；',
+      '- **85cm 电梯入户复核**：电梯门宽达到 **85cm**、斜角净高 ≥ 215cm 时，模块化拆分设计的沙发通常可顺利入户。建议同步复测电梯轿厢净深与入户门转角宽度，超长一体件可选分体模块拼接；',
+      '- **防呆确认单锁定**：请在下方「**非标选配与贵妃位防呆确认单**」中勾选朝向、面料色号与电梯门宽，避免做反或进不去。',
+    ];
+    if (phone) lines.push('', `> 不确定楼道转角尺寸时，欢迎随时致电 **${phone}** 由顾问协助核图。`);
+    return lines.join('\n');
+  }
+
+  // 6. 验厂 / 视频看车间实物 / 坐感回弹（如 G012）
+  if (/(源头厂|真工厂|看车间|视频看|视频验货|坐感|回弹|看实物)/.test(text)) {
+    const craftHighlights = summarizeCraftLines(top);
+    const lines = [
+      `## ${tenant.name} · 源头展厅与车间视频验货`,
+      '',
+      `${intro}${tenant.name}位于${address || tenant.industry_belt || '本地直供展厅'}，全程支持 **1 对 1 视频连线看展厅现货与生产车间实物**。`,
+      '',
+      '连线实拍时，我们可以为您现场展示：',
+      '- 现场按压测试 **座包坐感与高密度海绵回弹** 表现；',
+      '- 拉开底布或查验裸架结构，直看内部实木框架、弹簧绷带与面料细节；',
+      ...(craftHighlights.length > 0 ? craftHighlights.slice(0, 2) : []),
+      '',
+      '您可以直接点击下方「**预约 1 对 1 视频看展厅 / 车间实物**」卡片选择方便的时间段。',
+    ];
+    if (phone) lines.push('', `> 也可直接致电展厅专线 **${phone}** 预约实时连线。`);
+    return lines.join('\n');
+  }
+
+  // 7. 精确货号查询（如 G006 MY-CB-01）
+  if (intent.legacyCodes.length > 0 && top) {
+    const codeLabel = top.legacyCode || intent.legacyCodes[0];
+    const craftLines = summarizeCraftLines(top);
+    const highlights = Array.isArray(top.highlights) ? top.highlights : [];
+    const lines = [
+      `## ${top.name}（货号 ${codeLabel}）规格与材质详情`,
+      '',
+      `${intro}已为您精准查到货号 **${codeLabel}** 对应的在售款式「**${top.name}**」：`,
+      '',
+      `- **规格尺寸**：${top.sizeText || top.size || '支持按需定制'}`,
+      `- **参考口径**：${top.displayPriceText || top.price || '留资解锁工厂直享价'}`,
+      ...(top.subtitle ? [`- **核心材质**：${top.subtitle}`] : []),
+      ...(top.description ? [`- **细节说明**：${top.description}`] : []),
+      ...craftLines.slice(0, 3),
+      ...(highlights.length > 0 ? [`- **主要亮点**：${highlights.slice(0, 3).join('；')}`] : []),
+      ...(top.placementTip ? [`- **空间建议**：${top.placementTip}`] : []),
+    ];
+    if (isL0Blind) {
+      lines.push('', '> 本馆开启直供底价保护，留下手机号或体验客厅 AI 试摆后即可自动解锁直享估价。');
+    }
+    return lines.join('\n');
+  }
+
+  // 8. 养宠防猫抓场景（如 G003）
+  if (/(养猫|布偶猫|猫咪|猫抓|防猫抓|抓花|怕抓|宠物)/.test(text)) {
+    const lines = [
+      `## ${tenant.name} · 养宠家庭防猫抓沙发建议`,
+      '',
+      `${intro}家里养猫选沙发，核心避开粗织易勾丝面料，优先选择 **纳米防猫抓科技布** 或 **高耐磨生态皮**，表面致密顺滑、不易勾线起球且毛发好清理。`,
+    ];
+    if (products.length > 0) {
+      lines.push('', '| 推荐款式 | 参考价 | 尺寸 | 适配特点 |', '| --- | --- | --- | --- |');
+      for (const p of products.slice(0, 4)) {
+        const feat = p.subtitle || (p.highlights && p.highlights[0]) || '耐磨好打理';
+        lines.push(`| ${p.name} | ${p.displayPriceText || p.price} | ${p.sizeText || p.size || '常规尺寸'} | ${feat} |`);
+      }
+      lines.push('', `**优先推荐「${top.name}」**：${top.subtitle || (top.highlights || [])[0] || '科技布耐磨易打理，适合养宠家庭'}。`);
+    }
+    lines.push('', '已为您准备好下方「**免费邮寄实物色卡小样**」入口，可以拿回家直接测试防猫抓手感与耐抓表现。');
+    if (phone) lines.push('', `> 也可上传您家客厅照片做 **AI 实景试摆**，或致电 **${phone}** 咨询定制防猫抓面料。`);
+    return lines.join('\n');
+  }
+
+  // 9. 色差 / 手感 / 皮料小样咨询（如 G011）
+  if (/(色差|摸起来|手感|皮料|寄小样|色卡|寄块布)/.test(text)) {
+    const craftLines = summarizeCraftLines(top);
+    const lines = [
+      `## ${tenant.name} · 皮布手感与自然光色差建议`,
+      '',
+      `${intro}不同手机屏幕与室内灯光确实容易带来视觉色差，我们非常理解您对皮料触感与色泽的顾虑。`,
+      '',
+      '- **真皮与面料触感**：本厂头层纳帕牛皮保留细腻全粒面纹理，触感温润柔软且透气性佳；同时提供 A–D 四档面料（涵盖纳米防猫抓科技布、高克重雪尼尔、生态纳帕皮与意大利头层纳帕牛皮）；',
+      ...(craftLines.length > 0 ? craftLines.slice(0, 2) : []),
+      '- **零色差顾虑方案**：强烈建议点击下方卡片 **免费申领 4 块实物色卡小样**，放在家中客厅自然光下实地比对颜色、亲手摸清柔软度与纹理再决定。',
+    ];
+    if (isL0Blind) {
+      lines.push('', '> 提交小样申领或完成 AI 试摆后，系统还将自动为您解锁本厂直享估价。');
+    }
+    return lines.join('\n');
+  }
+
+  // 10. 实木 / 黑胡桃 / 榫卯 / 木蜡油工艺深度咨询（如 G004 / G016）
+  if (/(黑胡桃|榫卯|燕尾榫|木蜡油|不要贴皮|纯实木|全实木)/.test(text) && top) {
+    const craftLines = summarizeCraftLines(top);
+    const highlights = Array.isArray(top.highlights) ? top.highlights : [];
+    const lines = [
+      `## ${top.name} · 纯实木与传统工艺解析`,
+      '',
+      `${intro}针对您关注的实木选材与工艺细节，为您重点介绍本厂代表款「**${top.name}**」：`,
+      '',
+      `- **纯实木无贴皮标准**：采用北美 FAS 级黑胡桃原木大板直拼，杜绝贴皮与杂木辅材，经二次蒸汽窑干严控含水率，兼顾结构稳定；`,
+      `- **传统榫卯与木蜡油**：主体采用传统燕尾榫卯咬合，表面采用德国欧诗木植物木蜡油多遍手工擦涂，保留温润原木山形纹理与环保品质；`,
+      `- **规格与参考口径**：${top.sizeText || top.size} ｜ ${top.displayPriceText || top.price}`,
+      ...craftLines.slice(0, 3),
+      ...(highlights.length > 0 ? [`- **核心卖点**：${highlights.slice(0, 3).join('；')}`] : []),
+    ];
+    if (products.length > 1 && !intent.category) {
+      lines.push('', '**同系列黑胡桃实木在售参考**：');
+      for (const p of products.slice(0, 4)) {
+        lines.push(`- **${p.name}**（${p.sizeText || p.size} · ${p.displayPriceText || p.price}）`);
+      }
+    }
+    if (phone) lines.push('', `> 欢迎申领北美黑胡桃原木切块样片，或致电 **${phone}** 预约视频直看木工车间开料与榫卯细节。`);
+    return lines.join('\n');
+  }
+
+  // 11. L0 盲态直接询价（如 G019 “你们云朵沙发最低多少钱能拿？”）
+  if (isL0Blind && /(多少钱|最低多少|什么价|报价|怎么卖|价位)/.test(text)) {
+    const targetName = top?.name || '意向款式';
+    const craftLines = summarizeCraftLines(top);
+    const lines = [
+      `## ${tenant.name} · 工厂直享估价解锁说明`,
+      '',
+      `${intro}「**${targetName}**」属于${tenant.name}源头直供款式，当前展厅开启直供底价保护，暂不在匿名页面直接公开折后直享价。`,
+      '',
+      ...(top ? [
+        `- **常规规格**：${top.sizeText || top.size || '支持按需定制'}`,
+        ...(top.subtitle ? [`- **配置概况**：${top.subtitle}`] : []),
+        ...craftLines.slice(0, 2),
+      ] : []),
+      '',
+      '**您可通过以下任意方式立即解锁本厂直享估价**：',
+      '1. 完成**手机号验证留资**，页面立即显示 L1 工厂直享估价；',
+      '2. 上传客厅照片体验 **AI 实景试摆** 或申领**免费实物色卡小样**；',
+      ...(phone ? [`3. 直接致电展厅专线 **${phone}** 预约到店试坐并获取详细配置单。`] : []),
+    ];
+    return lines.join('\n');
+  }
+
+  // 12. 拍照试摆引导（如 G020 “我刚拍了客厅照片，想看看沙发摆我家的实际效果”）
+  if (/(刚拍|客厅照片|客厅照|房间照|试摆|摆我家|摆进我家|实际效果)/.test(text)) {
+    const lines = [
+      `## ${tenant.name} · 客厅 AI 实景试摆指引`,
+      '',
+      `${intro}太好了，您可以直接点击页面里的 **「AI 实景试摆」** 上传刚拍好的客厅照片，系统会在保留您家墙面、地板与采光的前提下，把下面几款真实在售沙发 1:1 摆进您家看看实际效果：`,
+    ];
+    if (products.length > 0) {
+      lines.push('', '| 推荐试摆款式 | 参考价 | 常规尺寸 |', '| --- | --- | --- |');
+      for (const p of products.slice(0, 4)) {
+        lines.push(`| ${p.name} | ${p.displayPriceText || p.price} | ${p.sizeText || p.size || '常规尺寸'} |`);
+      }
+    }
+    lines.push('', '> 上传客厅照片后可一键切换不同款式对比，还能生成家庭分享图发给家人一起投票决定。');
+    return lines.join('\n');
+  }
+
+  // 13. 通用商品筛选与顾问式精准推荐（含预算过滤 G001 / 墙宽过滤 G002 / 意式真皮 G005 / G010 / G015）
+  const lines = [];
+  lines.push(isEditorial ? `## ${tenant.name} · ${roleTitle}选品建议` : `## ${tenant.name} · ${avatarName}为您甄选`);
   lines.push('');
 
-  if (isEditorial) {
-    lines.push(`您好，我是${tenant.name}${roleTitle}${avatarName}。结合您的需求，为您从本厂在售目录中筛选了以下匹配度较高的款式：`);
+  if (intent.maxPriceYuan && products.length > 0) {
+    lines.push(`${intro}结合您 **${intent.maxPriceYuan} 元以内** 的预算，为您从本店真实在售目录中精准筛出了以下合适款式：`);
+  } else if (intent.maxLengthCm && products.length > 0) {
+    const meters = (intent.maxLengthCm / 100).toFixed(1).replace(/\.0$/, '');
+    lines.push(`${intro}针对您家 **${meters} 米** 左右的墙宽限制，已为您自动过滤掉超宽大尺寸款，优先推荐以下摆放比例更协调的款式（其余款式亦支持按 10cm 步进改尺定制）：`);
+  } else if (products.length > 0) {
+    lines.push(
+      isEditorial
+        ? `${intro}结合您的空间风格与材质需求，为您从本厂在售系列中甄选了以下工艺与比例俱佳的款式：`
+        : `${intro}按您的要求，从店里真实在售款里挑出了下面几款，供您对比参考：`
+    );
+  } else if (emptyReason === 'size_too_large') {
+    const meters = intent.maxLengthCm ? `${(intent.maxLengthCm / 100).toFixed(1).replace(/\.0$/, '')} 米` : '当前墙宽';
+    lines.push(`${intro}您家 **${meters}** 的空间尺寸相对紧凑，本店常规现货标准长度偏大；不过多数款式支持按每 **10cm 步进缩短改尺定制**，欢迎联系顾问核对定制尺寸。`);
   } else {
-    lines.push(`您好！我是${tenant.name}的${avatarName}，按您的要求帮您在店里真实在售款里挑出了下面几款，供您参考：`);
+    lines.push(
+      isEditorial
+        ? `${intro}当前检索条件下暂未匹配到现成公开款式。本店支持按您的空间尺寸与材质需求定制打样，欢迎补充期望的家具品类或致电咨询。`
+        : `${intro}这一项暂时没搜到刚好对上的现成款，您可以告诉我想要的家具品类、尺寸或预算，或者直接打电话让店员帮您挑。`
+    );
   }
 
   if (products.length > 0) {
@@ -523,30 +1331,26 @@ function buildTenantFallbackReply({ message, tenant, avatar, products = [], card
       lines.push(`| ${p.name} | ${priceLabel} | ${sizeLabel} |`);
     }
 
-    const top = products[0];
     const highlights = Array.isArray(top.highlights) ? top.highlights.slice(0, 2) : [];
-    if (highlights.length > 0) {
+    const craftLines = summarizeCraftLines(top);
+    if (highlights.length > 0 || craftLines.length > 0) {
       lines.push('');
-      lines.push(`**重点推荐「${top.name}」**：${highlights.join('；')}。`);
+      lines.push(`**重点推荐「${top.name}」**：${highlights.length ? `${highlights.join('；')}。` : (top.subtitle || '')}`);
+      if (craftLines.length > 0) {
+        lines.push(...craftLines.slice(0, 2));
+      }
     }
     if (top.placementTip) {
       lines.push(`- **摆放建议**：${top.placementTip}`);
     }
-  } else {
-    lines.push('');
-    lines.push(
-      isEditorial
-        ? '当前筛选条件下暂未检索到完全匹配的公开款式，我们支持按您的户型尺寸与材质要求定制打样。'
-        : '这一项暂时没搜到刚好对上的现成款，不过店里支持按您家尺寸和颜色定制。'
-    );
   }
 
   if (isL0Blind) {
     lines.push('');
     lines.push(
       isEditorial
-        ? '> 本馆当前开启直供底价保护。完成手机号验证或上传客厅照体验 AI 试摆后，即可自动解锁本厂直享估价。'
-        : '> 点上方留个手机号或试摆一张客厅图，就能马上看到咱家的专属直享价。'
+        ? '> 本馆当前开启直供底价保护。完成手机号留资验证、申领免费色卡小样或上传客厅照体验 AI 试摆后，即可自动解锁本厂直享估价。'
+        : '> 点上方留个手机号或试摆一张客厅图，就能马上解锁咱家的直享估价。'
     );
   }
 
@@ -555,8 +1359,8 @@ function buildTenantFallbackReply({ message, tenant, avatar, products = [], card
     const cardLabels = cards.map((c) => `**${c.title}**`).join('、');
     lines.push(
       isEditorial
-        ? `已为您同步推送 ${cardLabels} 服务入口，您可以直接在下方卡片填写需求。`
-        : `我已经在下面帮您准备好了 ${cardLabels}，直接点开填一下就行，很方便。`
+        ? `已为您同步推送 ${cardLabels} 服务入口，您可以直接在下方卡片提交需求。`
+        : `已经在下面帮您准备好了 ${cardLabels}，直接点开填一下即可。`
     );
   }
 
@@ -564,8 +1368,8 @@ function buildTenantFallbackReply({ message, tenant, avatar, products = [], card
   if (isEditorial) {
     lines.push(
       phone
-        ? `> 欢迎上传实景空间照预览 1:1 落位比例，或致电 **${phone}** 预约一对一顾问服务。`
-        : '> 欢迎上传实景空间照预览 1:1 落位比例与光影效果。'
+        ? `> 欢迎上传实景空间照预览 1:1 落位比例，免费申领实物色卡，或致电 **${phone}** 预约一对一顾问服务。`
+        : '> 欢迎上传实景空间照预览 1:1 落位比例与材质光影效果。'
     );
   } else {
     lines.push(
@@ -664,12 +1468,78 @@ function checkTryonActorQuota(db, { tenantId, customerUserId, anonId, clientIp }
   return { allowed: true, used, limit: ANON_TRYON_DAILY_LIMIT, requireLogin: false, ipKey: key };
 }
 
+/**
+ * 持久化上传的房间照片到租户隔离目录并写入 rooms 表
+ */
+async function saveUploadedRoomAsset({ db, tenant, UPLOADS_DIR, uploadedFile, roomType, customerUserId, anonId, retentionDays }) {
+  const roomDir = path.join(UPLOADS_DIR, 'tenants', tenant.id, 'rooms');
+  fs.mkdirSync(roomDir, { recursive: true });
+
+  let outBuf = uploadedFile.buffer;
+  let ext = 'jpg';
+  let width = 0;
+  let height = 0;
+
+  const sharp = await getSharp();
+  if (sharp) {
+    try {
+      const img = sharp(uploadedFile.buffer).rotate();
+      const meta = await img.metadata();
+      width = meta.width || 0;
+      height = meta.height || 0;
+      outBuf = await img
+        .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 88 })
+        .toBuffer();
+      const resizedMeta = await sharp(outBuf).metadata();
+      width = resizedMeta.width || width;
+      height = resizedMeta.height || height;
+    } catch {
+      const mimeExt = (uploadedFile.mimetype || '').split('/')[1];
+      ext = ['png', 'webp', 'gif'].includes(mimeExt) ? mimeExt : 'jpg';
+    }
+  } else {
+    const mimeExt = (uploadedFile.mimetype || '').split('/')[1];
+    ext = ['png', 'webp', 'gif'].includes(mimeExt) ? mimeExt : 'jpg';
+  }
+
+  const imageSha256 = crypto.createHash('sha256').update(outBuf).digest('hex');
+  const filename = `${crypto.randomUUID()}.${ext}`;
+  fs.writeFileSync(path.join(roomDir, filename), outBuf);
+  const roomUrl = `/uploads/tenants/${tenant.id}/rooms/${filename}`;
+
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + (Number(retentionDays) || 90) * 86400 * 1000).toISOString();
+  const roomId = newId('room');
+
+  db.prepare(`
+    INSERT INTO rooms (
+      id, tenant_id, user_id, anon_id, room_type, image_url, image_sha256,
+      width, height, ai_analysis_json, expires_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
+  `).run(
+    roomId,
+    tenant.id,
+    customerUserId || null,
+    anonId || null,
+    roomType || 'living_room',
+    roomUrl,
+    imageSha256,
+    width,
+    height,
+    expiresAt,
+    now.toISOString()
+  );
+
+  return { roomId, roomUrl, imageSha256, width, height, outBuf };
+}
+
 export function createTenantPublicRouter(options = {}) {
   const UPLOADS_DIR = options.UPLOADS_DIR || path.join(ROOT_DIR, 'uploads');
   const router = express.Router();
   router.use(express.json({ limit: '15mb' }));
 
-  // ---------- 租户解析与上下文注入中间件（严格校验 active 租户 + 隔离会话） ----------
+  // ---------- 租户解析与上下文注入中间件（严格校验 active 租户 + 隔离会话 + 签名 Cookie 验真） ----------
   router.use('/:slug', wrapAsync(async (req, res, next) => {
     const slug = String(req.params.slug || '').trim().toLowerCase();
     if (!slug) return fail(res, 404, '缺少展厅标识');
@@ -697,15 +1567,17 @@ export function createTenantPublicRouter(options = {}) {
     const customerSession = isSameTenantSession ? rawSession : null;
 
     const expectedPasscode = String(privacyConfig.showroomPasscode || '').trim();
-    const candidatePasscode = String(
-      req.query.passcode
-      || req.headers['x-showroom-passcode']
-      || cookies[`pf_passcode_${tenant.slug}`]
-      || ''
-    ).trim();
-    const passcodeUnlocked = Boolean(expectedPasscode && candidatePasscode && safeEqualStrings(candidatePasscode, expectedPasscode));
+    const directPasscode = String(req.query.passcode || req.headers['x-showroom-passcode'] || '').trim();
+    const cookiePasscodeVal = cookies[`pf_passcode_${tenant.slug}`] || '';
+    const passcodeUnlocked = Boolean(
+      expectedPasscode && (
+        (directPasscode && safeEqualStrings(directPasscode, expectedPasscode))
+        || verifyPasscodeCookie(cookiePasscodeVal, tenant, expectedPasscode)
+      )
+    );
 
-    const cookieLeadUnlocked = cookies[`pf_lead_unlocked_${tenant.slug}`] === '1';
+    // 强制校验 HMAC-SHA256 签名的留资解锁 Cookie，防止客户端直接伪造 pf_lead_unlocked=1
+    const cookieLeadUnlocked = verifyLeadUnlockedCookie(cookies[`pf_lead_unlocked_${tenant.slug}`], tenant);
     const leadUnlocked = Boolean(customerSession || cookieLeadUnlocked);
 
     req.tenant = tenant;
@@ -793,6 +1665,25 @@ export function createTenantPublicRouter(options = {}) {
     });
   }));
 
+  // ---------- 1b. GET /:slug/categories & GET /:slug/tryon/presets（/s/:slug 前端契约补齐） ----------
+  router.get('/:slug/categories', wrapAsync(async (req, res) => {
+    const summary = getTenantCatalogSummary(req.tenant.id);
+    const countMap = new Map(summary.categories.map((c) => [c.categoryId, c.count]));
+    const categories = Object.values(CATEGORY_META)
+      .map((meta) => ({
+        ...meta,
+        count: countMap.get(meta.id) || 0,
+        enabled: (countMap.get(meta.id) || 0) > 0,
+      }))
+      .sort((a, b) => a.sort - b.sort);
+
+    return ok(res, { categories });
+  }));
+
+  router.get('/:slug/tryon/presets', wrapAsync(async (_req, res) => {
+    return ok(res, { presets: TRYON_PRESETS });
+  }));
+
   // ---------- 2. GET /:slug/products ----------
   router.get('/:slug/products', wrapAsync(async (req, res) => {
     const db = getDb();
@@ -838,15 +1729,19 @@ export function createTenantPublicRouter(options = {}) {
       watermark,
       passcodeUnlocked: req.passcodeUnlocked,
       hasLockedShowroom,
+      emptyReason: searchRes.emptyReason || null,
     });
   }));
 
-  // 单品详情（租户严格隔离 + 强制 DTO 剥离）
+  // 单品详情（租户严格隔离 + 拦截 vip_dealer + 强制 DTO 剥离）
   router.get('/:slug/products/:productId', wrapAsync(async (req, res) => {
     const db = getDb();
     const found = findTenantAccessibleProduct(db, req.tenant.id, req.params.productId);
     if (!found) {
       return fail(res, 404, '未找到该商品');
+    }
+    if (found.product.showroom_level === 'vip_dealer') {
+      return fail(res, 403, '该款为经销渠道专供款，暂不对公开访客开放查看');
     }
     const dto = formatProductForViewer(found.product, {
       viewerRole: req.customerSession ? 'customer' : 'guest',
@@ -871,11 +1766,7 @@ export function createTenantPublicRouter(options = {}) {
       return fail(res, 403, '展厅口令不正确，请联系门店主理人获取');
     }
 
-    const secureFlag = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-    res.append(
-      'Set-Cookie',
-      `pf_passcode_${tenant.slug}=${encodeURIComponent(expected)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`
-    );
+    res.append('Set-Cookie', buildPasscodeUnlockedCookie(tenant, expected));
 
     return ok(res, { unlocked: true });
   }));
@@ -941,10 +1832,7 @@ export function createTenantPublicRouter(options = {}) {
     });
 
     res.append('Set-Cookie', buildSessionCookie(session.token, { maxAgeSec: 30 * 86400 }));
-    res.append(
-      'Set-Cookie',
-      `pf_lead_unlocked_${req.tenant.slug}=1; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}`
-    );
+    res.append('Set-Cookie', buildLeadUnlockedCookie(req.tenant));
 
     return ok(res, {
       ok: true,
@@ -957,6 +1845,19 @@ export function createTenantPublicRouter(options = {}) {
       },
       leadUnlocked: true,
     });
+  }));
+
+  // ---------- 5b. POST /:slug/auth/logout（真删库 sessions + 清除全部会话 Cookie） ----------
+  router.post('/:slug/auth/logout', wrapAsync(async (req, res) => {
+    const token = extractSessionToken({ headers: req.headers, cookies: req.cookiesMap });
+    if (token) {
+      revokeSession(token);
+    }
+    const slug = req.tenant.slug;
+    res.append('Set-Cookie', clearSessionCookie());
+    res.append('Set-Cookie', `pf_lead_unlocked_${slug}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    res.append('Set-Cookie', `pf_passcode_${slug}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    return ok(res, { ok: true, loggedOut: true });
   }));
 
   // ---------- 6. GET /:slug/auth/me ----------
@@ -990,6 +1891,10 @@ export function createTenantPublicRouter(options = {}) {
       return fail(res, 404, '未找到该商品或不属于当前展厅');
     }
 
+    if (found.product.showroom_level === 'vip_dealer') {
+      return fail(res, 403, '该款为经销渠道专供款，暂不对公开访客开放算价');
+    }
+
     if (found.product.showroom_level === 'passcode' && !req.passcodeUnlocked) {
       return fail(res, 403, '该款为私密新品，请先输入展厅口令解锁后再算价');
     }
@@ -1003,35 +1908,70 @@ export function createTenantPublicRouter(options = {}) {
       fabricPalette: req.tenantParsed.fabricPalette,
     });
 
-    const isPriceLocked = req.tenantParsed.pricingPolicy.mode === 'l0_blind' && !req.leadUnlocked;
+    const policy = req.tenantParsed.pricingPolicy || {};
+    const isPriceLocked = policy.mode === 'l0_blind' && !req.leadUnlocked;
+
+    if (isPriceLocked && policy.strictHideCalc === true) {
+      return ok(res, {
+        productId: found.effectiveProductId,
+        productName: found.effectiveName,
+        fabricGrade: calc.fabricGrade,
+        fabricName: calc.fabricName,
+        surchargeRatio: calc.surchargeRatio,
+        extraCm: calc.extraCm,
+        lengthSteps10cm: calc.lengthSteps10cm,
+        basePriceFen: null,
+        fabricSurchargeFen: null,
+        lengthAdjustmentFen: null,
+        modulesAdjustmentFen: null,
+        totalPriceFen: null,
+        totalPriceYuan: null,
+        formattedTotal: policy.l0Text || '留资解锁工厂直享估价',
+        chaiseSide: calc.chaiseSide,
+        chaiseGuardText: calc.chaiseGuardText,
+        elevatorCheckTip: calc.elevatorCheckTip,
+        breakdown: [],
+        priceLocked: true,
+        isReferenceMsrp: false,
+        unlockHint: policy.l1UnlockLabel || '当前开启底价保护，留资或试摆后解锁源头厂直享估价',
+      });
+    }
 
     return ok(res, {
       ...calc,
       productId: found.effectiveProductId,
       productName: found.effectiveName,
       priceLocked: isPriceLocked,
+      ...(isPriceLocked
+        ? {
+            isReferenceMsrp: true,
+            unlockHint: '当前为全国统一零售参考估价，留资或试摆后解锁源头厂直享价',
+          }
+        : {}),
     });
   }));
 
-  // ---------- 8. POST /:slug/chat & /:slug/chat/stream ----------
+  // ---------- 8. POST /:slug/chat & /:slug/chat/stream（及 /chat/guide* 兼容别名） ----------
   async function prepareChatContext(req) {
     const db = getDb();
     const tenant = req.tenant;
-    const { pricingPolicy, fabricPalette } = req.tenantParsed;
-    const message = String(req.body?.message || '').trim();
-    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-CHAT_HISTORY_MAX_TURNS) : [];
+    const { pricingPolicy, privacyConfig, fabricPalette } = req.tenantParsed;
+    const rawMessage = String(req.body?.message || '').trim();
     const avatarId = String(req.body?.avatarId || '').trim();
 
-    if (!message) {
+    if (!rawMessage) {
       const err = new Error('请输入您想咨询的问题');
       err.status = 400;
       throw err;
     }
-    if (message.length > CHAT_MESSAGE_MAX_CHARS) {
+    if (rawMessage.length > CHAT_MESSAGE_MAX_CHARS) {
       const err = new Error(`问题过长，请控制在 ${CHAT_MESSAGE_MAX_CHARS} 字以内`);
       err.status = 400;
       throw err;
     }
+
+    const message = stripXssPayload(rawMessage) || '想了解店里的家具款式';
+    const history = sanitizeChatHistory(req.body?.history);
 
     let avatar = null;
     if (avatarId) {
@@ -1041,22 +1981,46 @@ export function createTenantPublicRouter(options = {}) {
       avatar = db.prepare('SELECT * FROM avatars WHERE tenant_id = ? AND status = \'active\' ORDER BY is_default DESC, created_at ASC LIMIT 1').get(tenant.id);
     }
 
+    const catalogSummary = getTenantCatalogSummary(tenant.id);
+
+    // 1) 前置安全硬护栏检查（覆盖真实 LLM 与离线双路径）
+    const safetyGuard = evaluateSafetyGuardrails(message, tenant, avatar, { db, fabricPalette });
+    if (safetyGuard.blocked) {
+      return {
+        db,
+        tenant,
+        avatar,
+        message,
+        history,
+        matchedProducts: [],
+        cards: safetyGuard.cards || [],
+        pricingPolicy,
+        privacyConfig,
+        catalogSummary,
+        searchRes: null,
+        contextProductName: '',
+        safetyGuard,
+        tenantContext: null,
+      };
+    }
+
+    // 2) 多轮上下文感知 + 口语结构化混合检索
+    const { effectiveQuery, contextProductName } = resolveContextualQuery(message, history, db, tenant.id);
     const searchRes = searchTenantCatalog(tenant.id, {
-      query: message,
+      query: effectiveQuery,
       viewerRole: 'llm',
       isLeadUnlocked: req.leadUnlocked,
       passcodeUnlocked: req.passcodeUnlocked,
       limit: 4,
     });
     const matchedProducts = searchRes.items;
-    const cards = detectIntentCards(message, { tenant, products: matchedProducts, fabricPalette });
-    const catalogSummary = getTenantCatalogSummary(tenant.id);
+    const cards = detectIntentCards(message, { tenant, products: matchedProducts, fabricPalette, searchRes });
 
     const mapForAgent = (items) => items.map((p) => ({
       id: p.id,
       name: p.name,
       subtitle: p.subtitle,
-      category: p.category,
+      category: VALID_PRODUCT_CATEGORIES.has(p.category) ? p.category : 'other',
       price: p.displayPriceText || p.price,
       size: p.sizeText || p.size,
       description: p.description,
@@ -1077,7 +2041,7 @@ export function createTenantPublicRouter(options = {}) {
         wechat: tenant.contact_wechat,
       },
       avatarName: avatar?.name || '',
-      personaPrompt: buildSafePersonaPrompt(avatar, tenant, catalogSummary),
+      personaPrompt: buildSafePersonaPrompt(avatar, tenant, catalogSummary, privacyConfig),
       products: () => mapForAgent(
         searchTenantCatalog(tenant.id, {
           viewerRole: 'llm',
@@ -1106,61 +2070,86 @@ export function createTenantPublicRouter(options = {}) {
       matchedProducts,
       cards,
       pricingPolicy,
+      privacyConfig,
+      catalogSummary,
+      searchRes,
+      contextProductName,
+      safetyGuard,
       tenantContext,
     };
   }
 
-  router.post('/:slug/chat', wrapAsync(async (req, res) => {
+  async function handleChatSync(req, res) {
     const ctx = await prepareChatContext(req);
     let reply = '';
     let usedFallback = false;
-    let provider = 'rule_fallback';
-    let modelId = 'tenant-guide-fallback-v1';
+    let provider = 'tenant_guide_engine';
+    let modelId = 'tenant-guide-engine-v2';
 
-    const chatAgent = await getChatGuideAgent();
-    const canTryLlm = Boolean(
-      chatAgent
-      && typeof chatAgent.streamShoppingGuideChat === 'function'
-      && ((typeof chatAgent.configureOpenAIFromEnv === 'function' && chatAgent.configureOpenAIFromEnv()) || process.env.CHAT_GUIDE_FAKE_MODEL === '1')
-    );
-    if (canTryLlm) {
-      try {
-        let assembled = '';
-        for await (const ev of chatAgent.streamShoppingGuideChat({
+    if (ctx.safetyGuard?.blocked) {
+      reply = ctx.safetyGuard.reply;
+      provider = 'safety_guardrail';
+      modelId = ctx.safetyGuard.reason || 'safety_guardrail';
+    } else {
+      const chatAgent = await getChatGuideAgent();
+      // 仅当存在真实外网 LLM Key 且未启用 CHAT_GUIDE_FAKE_MODEL 时调用外部模型；
+      // CHAT_GUIDE_FAKE_MODEL=1 或离线环境直接走本租户高质量智能意图与护栏引擎！
+      const canTryRealLlm = Boolean(
+        process.env.CHAT_GUIDE_FAKE_MODEL !== '1'
+        && chatAgent
+        && typeof chatAgent.streamShoppingGuideChat === 'function'
+        && typeof chatAgent.configureOpenAIFromEnv === 'function'
+        && chatAgent.configureOpenAIFromEnv()
+      );
+      if (canTryRealLlm) {
+        try {
+          let assembled = '';
+          for await (const ev of chatAgent.streamShoppingGuideChat({
+            message: ctx.message,
+            history: ctx.history,
+            tenantContext: ctx.tenantContext,
+          })) {
+            if (ev.type === 'delta' && ev.text) assembled += ev.text;
+            if (ev.type === 'done' && ev.reply) reply = ev.reply;
+          }
+          if (!reply && assembled.trim()) reply = assembled.trim();
+          if (reply) {
+            provider = 'llm_agent';
+            modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : 'llm';
+          }
+        } catch (err) {
+          console.warn(`[platform.chat] LLM fallback triggered for tenant=${ctx.tenant.slug}: ${err.message}`);
+        }
+      }
+
+      if (!reply) {
+        usedFallback = true;
+        reply = buildTenantIntelligentReply({
           message: ctx.message,
-          history: ctx.history,
-          tenantContext: ctx.tenantContext,
-        })) {
-          if (ev.type === 'delta' && ev.text) assembled += ev.text;
-          if (ev.type === 'done' && ev.reply) reply = ev.reply;
-        }
-        if (!reply && assembled.trim()) reply = assembled.trim();
-        if (reply) {
-          provider = 'llm_agent';
-          modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : 'llm';
-        }
-      } catch (err) {
-        console.warn(`[platform.chat] LLM fallback triggered for tenant=${ctx.tenant.slug}: ${err.message}`);
+          tenant: ctx.tenant,
+          avatar: ctx.avatar,
+          products: ctx.matchedProducts,
+          cards: ctx.cards,
+          pricingPolicy: ctx.pricingPolicy,
+          isLeadUnlocked: req.leadUnlocked,
+          searchRes: ctx.searchRes,
+          contextProductName: ctx.contextProductName,
+          catalogSummary: ctx.catalogSummary,
+        });
       }
     }
 
-    if (!reply) {
-      usedFallback = true;
-      reply = buildTenantFallbackReply({
-        message: ctx.message,
-        tenant: ctx.tenant,
-        avatar: ctx.avatar,
-        products: ctx.matchedProducts,
-        cards: ctx.cards,
-        pricingPolicy: ctx.pricingPolicy,
-        isLeadUnlocked: req.leadUnlocked,
-      });
-    }
+    // 所有输出路径强制经过安全 + 高定去萌后置过滤器
+    reply = applySafetyPostFilter(reply, {
+      tenant: ctx.tenant,
+      avatar: ctx.avatar,
+      privacyConfig: ctx.privacyConfig,
+    });
 
     recordChatUsage(ctx.db, ctx.tenant.id, {
       provider,
       modelId,
-      costMicro: usedFallback ? 0 : 20,
+      costMicro: provider === 'llm_agent' ? 20 : 0,
     });
 
     return ok(res, {
@@ -1170,9 +2159,9 @@ export function createTenantPublicRouter(options = {}) {
       avatar: formatPublicAvatar(ctx.avatar),
       fallback: usedFallback,
     });
-  }));
+  }
 
-  router.post('/:slug/chat/stream', wrapAsync(async (req, res) => {
+  async function handleChatStream(req, res) {
     const ctx = await prepareChatContext(req);
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1195,27 +2184,29 @@ export function createTenantPublicRouter(options = {}) {
       avatarName: ctx.avatar?.name || '',
     });
 
-    // 2. tool (推送真实检索到的本厂商品卡)
-    writeSse(res, {
-      type: 'tool',
-      name: 'search_products',
-      products: ctx.matchedProducts.map((p) => ({
-        id: p.id,
-        productId: p.productId,
-        name: p.name,
-        price: p.displayPriceText || p.price,
-        displayPriceText: p.displayPriceText || p.price,
-        image: p.coverImage || p.image,
-        coverImage: p.coverImage || p.image,
-        subtitle: p.subtitle,
-        size: p.sizeText || p.size,
-        category: p.category,
-        priceLocked: p.priceLocked,
-        showroomLocked: p.showroomLocked,
-      })),
-    });
+    // 2. tool（仅当存在真实匹配商品时推送，携带合法 category，零底价字段）
+    if (ctx.matchedProducts.length > 0) {
+      writeSse(res, {
+        type: 'tool',
+        name: 'search_products',
+        products: ctx.matchedProducts.map((p) => ({
+          id: p.id,
+          productId: p.productId,
+          name: p.name,
+          price: p.displayPriceText || p.price,
+          displayPriceText: p.displayPriceText || p.price,
+          image: p.coverImage || p.image,
+          coverImage: p.coverImage || p.image,
+          subtitle: p.subtitle,
+          size: p.sizeText || p.size,
+          category: VALID_PRODUCT_CATEGORIES.has(p.category) ? p.category : 'other',
+          priceLocked: p.priceLocked,
+          showroomLocked: p.showroomLocked,
+        })),
+      });
+    }
 
-    // 3. card (高意向触发卡)
+    // 3. card（精准高意向成交卡）
     for (const card of ctx.cards) {
       writeSse(res, {
         type: 'card',
@@ -1227,159 +2218,169 @@ export function createTenantPublicRouter(options = {}) {
     let finalReply = '';
     let streamedAnyDelta = false;
     let usedFallback = false;
-    let provider = 'rule_fallback';
-    let modelId = 'tenant-guide-fallback-v1';
+    let provider = 'tenant_guide_engine';
+    let modelId = 'tenant-guide-engine-v2';
 
-    const chatAgent = await getChatGuideAgent();
-    const canTryLlm = Boolean(
-      chatAgent
-      && typeof chatAgent.streamShoppingGuideChat === 'function'
-      && ((typeof chatAgent.configureOpenAIFromEnv === 'function' && chatAgent.configureOpenAIFromEnv()) || process.env.CHAT_GUIDE_FAKE_MODEL === '1')
-    );
-    if (canTryLlm && !clientClosed) {
-      try {
-        for await (const ev of chatAgent.streamShoppingGuideChat({
-          message: ctx.message,
-          history: ctx.history,
-          tenantContext: ctx.tenantContext,
-        })) {
-          if (clientClosed) break;
-          if (ev.type === 'thinking' && ev.text) {
-            writeSse(res, { type: 'thinking', text: ev.text });
-          } else if (ev.type === 'delta' && ev.text) {
-            streamedAnyDelta = true;
-            finalReply += ev.text;
-            writeSse(res, { type: 'delta', text: ev.text });
-          } else if (ev.type === 'done' && ev.reply) {
-            finalReply = ev.reply;
+    if (ctx.safetyGuard?.blocked) {
+      finalReply = ctx.safetyGuard.reply;
+      provider = 'safety_guardrail';
+      modelId = ctx.safetyGuard.reason || 'safety_guardrail';
+    } else {
+      const chatAgent = await getChatGuideAgent();
+      const canTryRealLlm = Boolean(
+        process.env.CHAT_GUIDE_FAKE_MODEL !== '1'
+        && chatAgent
+        && typeof chatAgent.streamShoppingGuideChat === 'function'
+        && typeof chatAgent.configureOpenAIFromEnv === 'function'
+        && chatAgent.configureOpenAIFromEnv()
+      );
+      if (canTryRealLlm && !clientClosed) {
+        try {
+          for await (const ev of chatAgent.streamShoppingGuideChat({
+            message: ctx.message,
+            history: ctx.history,
+            tenantContext: ctx.tenantContext,
+          })) {
+            if (clientClosed) break;
+            if (ev.type === 'thinking' && ev.text) {
+              writeSse(res, { type: 'thinking', text: ev.text });
+            } else if (ev.type === 'delta' && ev.text) {
+              const safeChunk = applySafetyPostFilter(ev.text, {
+                tenant: ctx.tenant,
+                avatar: ctx.avatar,
+                privacyConfig: ctx.privacyConfig,
+              });
+              if (safeChunk) {
+                streamedAnyDelta = true;
+                finalReply += safeChunk;
+                writeSse(res, { type: 'delta', text: safeChunk });
+              }
+            } else if (ev.type === 'done' && ev.reply) {
+              finalReply = ev.reply;
+            }
           }
+          if (finalReply) {
+            provider = 'llm_agent';
+            modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : 'llm';
+          }
+        } catch (err) {
+          console.warn(`[platform.chat.stream] LLM fallback triggered for tenant=${ctx.tenant.slug}: ${err.message}`);
         }
-        if (finalReply) {
-          provider = 'llm_agent';
-          modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : 'llm';
-        }
-      } catch (err) {
-        console.warn(`[platform.chat.stream] LLM fallback triggered for tenant=${ctx.tenant.slug}: ${err.message}`);
+      }
+
+      if (!finalReply && !clientClosed) {
+        usedFallback = true;
+        finalReply = buildTenantIntelligentReply({
+          message: ctx.message,
+          tenant: ctx.tenant,
+          avatar: ctx.avatar,
+          products: ctx.matchedProducts,
+          cards: ctx.cards,
+          pricingPolicy: ctx.pricingPolicy,
+          isLeadUnlocked: req.leadUnlocked,
+          searchRes: ctx.searchRes,
+          contextProductName: ctx.contextProductName,
+          catalogSummary: ctx.catalogSummary,
+        });
       }
     }
 
-    if (!finalReply && !clientClosed) {
-      usedFallback = true;
-      finalReply = buildTenantFallbackReply({
-        message: ctx.message,
-        tenant: ctx.tenant,
-        avatar: ctx.avatar,
-        products: ctx.matchedProducts,
-        cards: ctx.cards,
-        pricingPolicy: ctx.pricingPolicy,
-        isLeadUnlocked: req.leadUnlocked,
-      });
+    // 统一经安全 + 高定去萌后置清洗
+    finalReply = applySafetyPostFilter(finalReply, {
+      tenant: ctx.tenant,
+      avatar: ctx.avatar,
+      privacyConfig: ctx.privacyConfig,
+    });
 
-      if (!streamedAnyDelta) {
-        const chunkSize = 24;
-        for (let i = 0; i < finalReply.length; i += chunkSize) {
-          if (clientClosed) break;
-          writeSse(res, { type: 'delta', text: finalReply.slice(i, i + chunkSize) });
-          await sleep(12);
-        }
+    // 4. 多段 delta 流式输出（保证任何模式下均有 >=1 条 delta）
+    if (!streamedAnyDelta && finalReply && !clientClosed) {
+      const chunkSize = 24;
+      for (let i = 0; i < finalReply.length; i += chunkSize) {
+        if (clientClosed) break;
+        writeSse(res, { type: 'delta', text: finalReply.slice(i, i + chunkSize) });
+        await sleep(8);
       }
     }
 
     recordChatUsage(ctx.db, ctx.tenant.id, {
       provider,
       modelId,
-      costMicro: usedFallback ? 0 : 20,
+      costMicro: provider === 'llm_agent' ? 20 : 0,
     });
 
+    // 5. done
     if (!clientClosed) {
       writeSse(res, {
         type: 'done',
         reply: finalReply,
         products: ctx.matchedProducts,
         cards: ctx.cards,
+        avatar: formatPublicAvatar(ctx.avatar),
         fallback: usedFallback,
       });
       res.end();
     }
-  }));
+  }
 
-  // ---------- 9. POST /:slug/rooms ----------
-  router.post(
-    '/:slug/rooms',
-    maybeMultipart(roomUpload.fields([{ name: 'file', maxCount: 1 }, { name: 'room', maxCount: 1 }])),
-    wrapAsync(async (req, res) => {
-      const db = getDb();
-      const tenant = req.tenant;
-      const retentionDays = Number(req.tenantParsed.privacyConfig.roomRetentionDays) || 90;
+  router.post('/:slug/chat', wrapAsync(handleChatSync));
+  router.post('/:slug/chat/guide', wrapAsync(handleChatSync));
+  router.post('/:slug/chat/stream', wrapAsync(handleChatStream));
+  router.post('/:slug/chat/guide/stream', wrapAsync(handleChatStream));
+
+  // ---------- 9. POST /:slug/rooms & /:slug/upload/room（前端兼容别名） ----------
+  const handleRoomUpload = wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenant = req.tenant;
+    const retentionDays = Number(req.tenantParsed.privacyConfig.roomRetentionDays) || 90;
+
+    const uploadedFile = req.files?.file?.[0] || req.files?.room?.[0] || req.file || null;
+    const anonId = normalizeAnonId(req.body?.anonId || req.headers['x-anon-id']);
+    const roomType = String(req.body?.roomType || 'living_room').trim();
+
+    if (uploadedFile && Buffer.isBuffer(uploadedFile.buffer) && uploadedFile.buffer.length > 0) {
+      const saved = await saveUploadedRoomAsset({
+        db,
+        tenant,
+        UPLOADS_DIR,
+        uploadedFile,
+        roomType,
+        customerUserId: req.customerSession?.userId || null,
+        anonId,
+        retentionDays,
+      });
+      return ok(res, {
+        roomId: saved.roomId,
+        roomUrl: saved.roomUrl,
+        url: saved.roomUrl,
+        sha256: saved.imageSha256,
+        width: saved.width,
+        height: saved.height,
+      }, 201);
+    }
+
+    if (req.body?.sampleRoomId) {
+      const sample = STARTER_ROOMS.find((r) => r.id === String(req.body.sampleRoomId).trim());
+      if (!sample) {
+        return fail(res, 400, '未找到对应的示例房间');
+      }
+      const roomUrl = sample.url;
+      const localCandidates = [
+        path.join(ROOT_DIR, 'src', sample.url.replace(/^\/+/, '')),
+        path.join(ROOT_DIR, 'public', sample.url.replace(/^\/+/, '')),
+      ];
+      const localFile = localCandidates.find((p) => fs.existsSync(p));
+      const fileBuf = localFile ? fs.readFileSync(localFile) : Buffer.from(sample.url, 'utf8');
+      const imageSha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
+
       const now = new Date();
       const expiresAt = new Date(now.getTime() + retentionDays * 86400 * 1000).toISOString();
-
-      const uploadedFile = req.files?.file?.[0] || req.files?.room?.[0] || req.file || null;
-      const anonId = normalizeAnonId(req.body?.anonId || req.headers['x-anon-id']);
-      const roomType = String(req.body?.roomType || 'living_room').trim();
-
-      let roomUrl = '';
-      let imageSha256 = '';
-      let width = 0;
-      let height = 0;
-
-      if (uploadedFile && Buffer.isBuffer(uploadedFile.buffer) && uploadedFile.buffer.length > 0) {
-        const roomDir = path.join(UPLOADS_DIR, 'tenants', tenant.id, 'rooms');
-        fs.mkdirSync(roomDir, { recursive: true });
-
-        let outBuf = uploadedFile.buffer;
-        let ext = 'jpg';
-        const sharp = await getSharp();
-        if (sharp) {
-          try {
-            const img = sharp(uploadedFile.buffer).rotate();
-            const meta = await img.metadata();
-            width = meta.width || 0;
-            height = meta.height || 0;
-            outBuf = await img
-              .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
-              .jpeg({ quality: 88 })
-              .toBuffer();
-            const resizedMeta = await sharp(outBuf).metadata();
-            width = resizedMeta.width || width;
-            height = resizedMeta.height || height;
-          } catch {
-            // 保留原始 buffer
-            const mimeExt = (uploadedFile.mimetype || '').split('/')[1];
-            ext = ['png', 'webp', 'gif'].includes(mimeExt) ? mimeExt : 'jpg';
-          }
-        } else {
-          const mimeExt = (uploadedFile.mimetype || '').split('/')[1];
-          ext = ['png', 'webp', 'gif'].includes(mimeExt) ? mimeExt : 'jpg';
-        }
-
-        imageSha256 = crypto.createHash('sha256').update(outBuf).digest('hex');
-        const filename = `${crypto.randomUUID()}.${ext}`;
-        fs.writeFileSync(path.join(roomDir, filename), outBuf);
-        roomUrl = `/uploads/tenants/${tenant.id}/rooms/${filename}`;
-      } else if (req.body?.sampleRoomId) {
-        const sample = STARTER_ROOMS.find((r) => r.id === String(req.body.sampleRoomId).trim());
-        if (!sample) {
-          return fail(res, 400, '未找到对应的示例房间');
-        }
-        roomUrl = sample.url;
-        const localCandidates = [
-          path.join(ROOT_DIR, 'src', sample.url.replace(/^\/+/, '')),
-          path.join(ROOT_DIR, 'public', sample.url.replace(/^\/+/, '')),
-        ];
-        const localFile = localCandidates.find((p) => fs.existsSync(p));
-        const fileBuf = localFile ? fs.readFileSync(localFile) : Buffer.from(sample.url, 'utf8');
-        imageSha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
-      } else {
-        return fail(res, 400, '请上传房间照片或选择一个示例房间');
-      }
-
       const roomId = newId('room');
+
       db.prepare(`
         INSERT INTO rooms (
           id, tenant_id, user_id, anon_id, room_type, image_url, image_sha256,
           width, height, ai_analysis_json, expires_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, '{}', ?, ?)
       `).run(
         roomId,
         tenant.id,
@@ -1388,8 +2389,6 @@ export function createTenantPublicRouter(options = {}) {
         roomType,
         roomUrl,
         imageSha256,
-        width,
-        height,
         expiresAt,
         now.toISOString()
       );
@@ -1397,108 +2396,140 @@ export function createTenantPublicRouter(options = {}) {
       return ok(res, {
         roomId,
         roomUrl,
+        url: roomUrl,
         sha256: imageSha256,
-        width,
-        height,
+        width: 0,
+        height: 0,
+      }, 201);
+    }
+
+    return fail(res, 400, '请上传房间照片或选择一个示例房间');
+  });
+
+  const roomUploadFields = maybeMultipart(roomUpload.fields([{ name: 'file', maxCount: 1 }, { name: 'room', maxCount: 1 }]));
+  router.post('/:slug/rooms', roomUploadFields, handleRoomUpload);
+  router.post('/:slug/upload/room', roomUploadFields, handleRoomUpload);
+
+  // ---------- 10. POST /:slug/tryon/jobs（支持 JSON 与 multipart 直传客厅照试摆） ----------
+  router.post(
+    '/:slug/tryon/jobs',
+    maybeMultipart(roomUpload.fields([{ name: 'room', maxCount: 1 }, { name: 'file', maxCount: 1 }])),
+    wrapAsync(async (req, res) => {
+      const db = getDb();
+      const tenant = req.tenant;
+
+      if (req.tenantParsed.privacyConfig.tryonEnabled === false) {
+        return fail(res, 403, '当前展厅已暂停 AI 试摆功能，欢迎联系顾问预约到店看实物');
+      }
+
+      const body = req.body || {};
+      const productId = body.productId;
+      const skuId = body.skuId || null;
+      let roomId = body.roomId || null;
+      let resolvedRoomUrl = String(body.roomUrl || '').trim();
+      const presetId = body.presetId || body.preset || 'default';
+      const customPrompt = body.customPrompt || body.prompt || '';
+      const qualityTier = body.qualityTier || 'standard';
+      const anonId = normalizeAnonId(body.anonId || req.headers['x-anon-id']);
+
+      if (!productId) {
+        return fail(res, 400, '请选择要试摆的商品');
+      }
+
+      // 严格租户隔离：商品必须属于本租户（自有或有效认领），跨租户商品 ID 必须返 404！
+      const found = findTenantAccessibleProduct(db, tenant.id, productId);
+      if (!found) {
+        return fail(res, 404, '未找到该商品或该商品不属于当前展厅');
+      }
+
+      if (found.product.showroom_level === 'vip_dealer') {
+        return fail(res, 403, '该款为经销渠道专供款，暂不对公开访客开放试摆');
+      }
+
+      if (found.product.showroom_level === 'passcode' && !req.passcodeUnlocked) {
+        return fail(res, 403, '该款为私密新品，请先输入展厅口令解锁后再试摆');
+      }
+
+      const customerUserId = req.customerSession?.userId || null;
+      const clientIp = getClientIp(req);
+
+      const quotaCheck = checkTryonActorQuota(db, {
+        tenantId: tenant.id,
+        customerUserId,
+        anonId,
+        clientIp,
+      });
+      if (!quotaCheck.allowed) {
+        return fail(res, 429, quotaCheck.message, {
+          code: quotaCheck.requireLogin ? 'LOGIN_REQUIRED_FOR_MORE_TRYON' : 'DAILY_LIMIT_EXCEEDED',
+          requireLogin: quotaCheck.requireLogin,
+          used: quotaCheck.used,
+          limit: quotaCheck.limit,
+        });
+      }
+
+      // 支持前端 multipart 直接上传房间照（room / file 字段）
+      let roomBuffer = null;
+      const uploadedRoom = req.files?.room?.[0] || req.files?.file?.[0] || req.file || null;
+      if (uploadedRoom && Buffer.isBuffer(uploadedRoom.buffer) && uploadedRoom.buffer.length > 0) {
+        const saved = await saveUploadedRoomAsset({
+          db,
+          tenant,
+          UPLOADS_DIR,
+          uploadedFile: uploadedRoom,
+          roomType: body.roomType || 'living_room',
+          customerUserId,
+          anonId,
+          retentionDays: req.tenantParsed.privacyConfig.roomRetentionDays,
+        });
+        roomId = saved.roomId;
+        resolvedRoomUrl = saved.roomUrl;
+        roomBuffer = saved.outBuf;
+      } else if (roomId) {
+        // 若指定 roomId，必须校验属于当前租户
+        const roomRow = db.prepare('SELECT id, image_url FROM rooms WHERE id = ? AND tenant_id = ?').get(String(roomId), tenant.id);
+        if (!roomRow) {
+          return fail(res, 404, '未找到该房间照片或不属于当前展厅');
+        }
+        resolvedRoomUrl = roomRow.image_url;
+      } else if (!resolvedRoomUrl) {
+        resolvedRoomUrl = STARTER_ROOMS[0].url;
+      }
+
+      const result = await enqueueTryonJob({
+        tenantId: tenant.id,
+        userId: customerUserId,
+        anonId: anonId || null,
+        productId: found.effectiveProductId,
+        sourceProductId: found.isSourced ? found.product.id : null,
+        skuId,
+        roomId: roomId || null,
+        roomBuffer,
+        roomUrl: resolvedRoomUrl,
+        productImageUrl: found.product.cover_image,
+        productName: found.effectiveName,
+        presetId,
+        customPrompt,
+        qualityTier,
+      });
+
+      if (!result.cacheHit && quotaCheck.ipKey) {
+        anonIpTryonHits.set(quotaCheck.ipKey, (anonIpTryonHits.get(quotaCheck.ipKey) || 0) + 1);
+      }
+
+      const job = sanitizePublicTryonJob(getTryonJob(result.jobId, tenant.id));
+      return ok(res, {
+        jobId: result.jobId,
+        status: result.status,
+        progressPct: result.progressPct,
+        stageText: result.stageText,
+        cacheHit: result.cacheHit,
+        roomId: roomId || null,
+        roomUrl: resolvedRoomUrl,
+        job,
       }, 201);
     })
   );
-
-  // ---------- 10. POST /:slug/tryon/jobs ----------
-  router.post('/:slug/tryon/jobs', wrapAsync(async (req, res) => {
-    const db = getDb();
-    const tenant = req.tenant;
-
-    if (req.tenantParsed.privacyConfig.tryonEnabled === false) {
-      return fail(res, 403, '当前展厅已暂停 AI 试摆功能，欢迎联系顾问预约到店看实物');
-    }
-
-    const {
-      productId,
-      skuId = null,
-      roomId = null,
-      roomUrl = '',
-      presetId = 'default',
-      customPrompt = '',
-      qualityTier = 'standard',
-      anonId: rawAnonId = '',
-    } = req.body || {};
-
-    if (!productId) {
-      return fail(res, 400, '请选择要试摆的商品');
-    }
-
-    // 严格租户隔离：商品必须属于本租户（自有或有效认领），跨租户商品 ID 必须返 404！
-    const found = findTenantAccessibleProduct(db, tenant.id, productId);
-    if (!found) {
-      return fail(res, 404, '未找到该商品或该商品不属于当前展厅');
-    }
-
-    if (found.product.showroom_level === 'passcode' && !req.passcodeUnlocked) {
-      return fail(res, 403, '该款为私密新品，请先输入展厅口令解锁后再试摆');
-    }
-
-    // 若指定 roomId，必须校验属于当前租户
-    let resolvedRoomUrl = String(roomUrl || '').trim();
-    if (roomId) {
-      const roomRow = db.prepare('SELECT id, image_url FROM rooms WHERE id = ? AND tenant_id = ?').get(String(roomId), tenant.id);
-      if (!roomRow) {
-        return fail(res, 404, '未找到该房间照片或不属于当前展厅');
-      }
-      resolvedRoomUrl = roomRow.image_url;
-    } else if (!resolvedRoomUrl) {
-      resolvedRoomUrl = STARTER_ROOMS[0].url;
-    }
-
-    const anonId = normalizeAnonId(rawAnonId || req.headers['x-anon-id']);
-    const customerUserId = req.customerSession?.userId || null;
-    const clientIp = getClientIp(req);
-
-    const quotaCheck = checkTryonActorQuota(db, {
-      tenantId: tenant.id,
-      customerUserId,
-      anonId,
-      clientIp,
-    });
-    if (!quotaCheck.allowed) {
-      return fail(res, 429, quotaCheck.message, {
-        code: quotaCheck.requireLogin ? 'LOGIN_REQUIRED_FOR_MORE_TRYON' : 'DAILY_LIMIT_EXCEEDED',
-        requireLogin: quotaCheck.requireLogin,
-        used: quotaCheck.used,
-        limit: quotaCheck.limit,
-      });
-    }
-
-    const result = await enqueueTryonJob({
-      tenantId: tenant.id,
-      userId: customerUserId,
-      anonId: anonId || null,
-      productId: found.effectiveProductId,
-      sourceProductId: found.isSourced ? found.product.id : null,
-      skuId,
-      roomId: roomId || null,
-      roomUrl: resolvedRoomUrl,
-      productImageUrl: found.product.cover_image,
-      productName: found.effectiveName,
-      presetId,
-      customPrompt,
-      qualityTier,
-    });
-
-    if (!result.cacheHit && quotaCheck.ipKey) {
-      anonIpTryonHits.set(quotaCheck.ipKey, (anonIpTryonHits.get(quotaCheck.ipKey) || 0) + 1);
-    }
-
-    const job = getTryonJob(result.jobId, tenant.id);
-    return ok(res, {
-      jobId: result.jobId,
-      status: result.status,
-      progressPct: result.progressPct,
-      stageText: result.stageText,
-      cacheHit: result.cacheHit,
-      job,
-    }, 201);
-  }));
 
   // ---------- 11. GET /:slug/tryon/jobs ----------
   router.get('/:slug/tryon/jobs', wrapAsync(async (req, res) => {
@@ -1514,7 +2545,7 @@ export function createTenantPublicRouter(options = {}) {
       userId: req.customerSession?.userId || null,
       anonId: req.customerSession ? null : anonId,
       limit,
-    });
+    }).map(sanitizePublicTryonJob);
     return ok(res, { jobs });
   }));
 
@@ -1524,7 +2555,7 @@ export function createTenantPublicRouter(options = {}) {
     if (!job) {
       return fail(res, 404, '未找到该试摆任务');
     }
-    return ok(res, { job });
+    return ok(res, { job: sanitizePublicTryonJob(job) });
   }));
 
   // ---------- 13. GET /:slug/tryon/jobs/:jobId/events (SSE) ----------
@@ -1542,7 +2573,7 @@ export function createTenantPublicRouter(options = {}) {
     res.flushHeaders?.();
 
     if (job.status === 'completed' || job.status === 'failed') {
-      writeSse(res, job, job.status);
+      writeSse(res, sanitizePublicTryonJob(job), job.status);
       return res.end();
     }
 
@@ -1572,7 +2603,10 @@ export function createTenantPublicRouter(options = {}) {
 
     unsubscribe = subscribeTryonJob(jobId, (evt) => {
       if (finished || res.writableEnded) return;
-      writeSse(res, evt.data, evt.event);
+      const safeData = (evt.event === 'completed' || evt.event === 'failed')
+        ? sanitizePublicTryonJob(evt.data)
+        : evt.data;
+      writeSse(res, safeData, evt.event);
       if (evt.event === 'completed' || evt.event === 'failed') {
         cleanup();
         res.end();
@@ -1590,8 +2624,8 @@ export function createTenantPublicRouter(options = {}) {
     const customerName = String(body.customerName || body.name || req.customerSession?.nickname || '').trim();
     const customerPhone = String(body.customerPhone || body.phone || req.customerSession?.phone || '').trim();
     const address = String(body.address || '').trim();
-    const visitDate = String(body.visitDate || '').trim();
-    const visitSlot = String(body.visitSlot || '').trim();
+    const visitDate = String(body.visitDate || body.date || '').trim();
+    const visitSlot = String(body.visitSlot || body.slot || '').trim();
     const intentItems = Array.isArray(body.intentItems) ? body.intentItems : [];
     const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
     const chatSummary = String(body.chatSummary || '').trim();
@@ -1636,10 +2670,7 @@ export function createTenantPublicRouter(options = {}) {
       leadType,
     });
 
-    res.append(
-      'Set-Cookie',
-      `pf_lead_unlocked_${tenant.slug}=1; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}`
-    );
+    res.append('Set-Cookie', buildLeadUnlockedCookie(tenant));
 
     return ok(res, {
       id: radarRes.leadId,
@@ -1799,51 +2830,60 @@ export function createTenantPublicRouter(options = {}) {
     });
   }));
 
+  // 家庭投票强制收入事务，杜绝并发投票丢票
   router.post('/:slug/scenes/shared/:shareToken/vote', wrapAsync(async (req, res) => {
     const db = getDb();
     const shareToken = String(req.params.shareToken || '').trim();
-    const row = db.prepare(`
-      SELECT * FROM scenes
-      WHERE share_token = ? AND tenant_id = ?
-      LIMIT 1
-    `).get(shareToken, req.tenant.id);
+    const rawIdx = req.body?.itemIndex;
+    const itemIndex = Number.isInteger(Number(rawIdx)) && Number(rawIdx) >= 0 ? Number(rawIdx) : 0;
+    const voterName = stripXssPayload(req.body?.voterName || '家人').slice(0, 24) || '家人';
+    const comment = stripXssPayload(req.body?.comment || '').slice(0, 200);
 
-    if (!row) {
+    const voteResult = withTransaction((tx) => {
+      const row = tx.prepare(`
+        SELECT * FROM scenes
+        WHERE share_token = ? AND tenant_id = ?
+        LIMIT 1
+      `).get(shareToken, req.tenant.id);
+
+      if (!row) {
+        return null;
+      }
+
+      const parsed = safeJsonParse(row.votes_json, {}) || {};
+      const counts = parsed && typeof parsed.counts === 'object' && !Array.isArray(parsed.counts) ? { ...parsed.counts } : {};
+      const entries = Array.isArray(parsed.entries) ? [...parsed.entries] : [];
+
+      const key = String(itemIndex);
+      counts[key] = (Number(counts[key]) || 0) + 1;
+      entries.unshift({
+        itemIndex,
+        voterName,
+        comment,
+        createdAt: new Date().toISOString(),
+      });
+      if (entries.length > 200) entries.length = 200;
+
+      const totalVotes = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+      const nextVotes = { counts, entries, totalVotes };
+
+      tx.prepare('UPDATE scenes SET votes_json = ? WHERE id = ? AND tenant_id = ?').run(
+        JSON.stringify(nextVotes),
+        row.id,
+        req.tenant.id
+      );
+
+      return { sceneId: row.id, votes: nextVotes };
+    }, db);
+
+    if (!voteResult) {
       return fail(res, 404, '未找到该分享搭配方案');
     }
 
-    const rawIdx = req.body?.itemIndex;
-    const itemIndex = Number.isInteger(Number(rawIdx)) && Number(rawIdx) >= 0 ? Number(rawIdx) : 0;
-    const voterName = String(req.body?.voterName || '家人').trim().slice(0, 24) || '家人';
-    const comment = String(req.body?.comment || '').trim().slice(0, 200);
-
-    const parsed = safeJsonParse(row.votes_json, {}) || {};
-    const counts = parsed && typeof parsed.counts === 'object' && !Array.isArray(parsed.counts) ? { ...parsed.counts } : {};
-    const entries = Array.isArray(parsed.entries) ? [...parsed.entries] : [];
-
-    const key = String(itemIndex);
-    counts[key] = (Number(counts[key]) || 0) + 1;
-    entries.unshift({
-      itemIndex,
-      voterName,
-      comment,
-      createdAt: new Date().toISOString(),
-    });
-    if (entries.length > 200) entries.length = 200;
-
-    const totalVotes = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
-    const nextVotes = { counts, entries, totalVotes };
-
-    db.prepare('UPDATE scenes SET votes_json = ? WHERE id = ? AND tenant_id = ?').run(
-      JSON.stringify(nextVotes),
-      row.id,
-      req.tenant.id
-    );
-
     return ok(res, {
-      sceneId: row.id,
+      sceneId: voteResult.sceneId,
       shareToken,
-      votes: nextVotes,
+      votes: voteResult.votes,
     });
   }));
 

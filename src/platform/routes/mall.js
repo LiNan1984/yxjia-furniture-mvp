@@ -10,6 +10,7 @@
 import express from 'express';
 import { getDb, safeJsonParse } from '../db/sqlite.js';
 import { deriveThemeTokens } from '../services/theme.js';
+import { roundPriceFen } from '../services/pricing.js';
 
 const CATEGORY_LABELS = {
   sofa: '沙发',
@@ -81,7 +82,11 @@ function loadPublicFactoryProfiles(db) {
     const sourcedProducts = db.prepare(`
       SELECT p.id, p.category_id, COALESCE(NULLIF(l.custom_name, ''), p.name) AS name,
              p.cover_image, p.style_tags_json, p.material_tags_json,
-             COALESCE(l.custom_retail_fen, p.min_retail_price_fen) AS min_retail_price_fen
+             l.custom_retail_fen AS _custom_retail_fen,
+             p.min_retail_price_fen AS _source_min_retail_fen,
+             p.wholesale_price_fen AS _source_wholesale_fen,
+             s.default_markup_ratio AS _markup_ratio,
+             s.price_rounding AS _price_rounding
       FROM store_catalog_listings l
       JOIN tenant_supply_links s
         ON s.factory_tenant_id = l.factory_tenant_id
@@ -90,7 +95,25 @@ function loadPublicFactoryProfiles(db) {
       JOIN products p ON p.id = l.source_product_id AND p.status = 'on_sale' AND p.showroom_level = 'public'
       WHERE l.retailer_tenant_id = ? AND l.is_visible = 1
       ORDER BY l.sort_order ASC
-    `).all(t.id);
+    `).all(t.id).map((row) => {
+      // 仅在服务端内部将上游认领款换算为下游门店有效零售价（严禁对外暴露上游底价）
+      let effectiveRetailFen = Number(row._source_min_retail_fen) || 0;
+      if (row._custom_retail_fen !== null && row._custom_retail_fen !== undefined && Number(row._custom_retail_fen) > 0) {
+        effectiveRetailFen = Number(row._custom_retail_fen);
+      } else if (Number(row._source_wholesale_fen) > 0) {
+        const ratio = Number(row._markup_ratio) > 0 ? Number(row._markup_ratio) : 1.8;
+        effectiveRetailFen = roundPriceFen(Number(row._source_wholesale_fen) * ratio, row._price_rounding || 'end_99');
+      }
+      return {
+        id: row.id,
+        category_id: row.category_id,
+        name: row.name,
+        cover_image: row.cover_image,
+        style_tags_json: row.style_tags_json,
+        material_tags_json: row.material_tags_json,
+        min_retail_price_fen: effectiveRetailFen,
+      };
+    });
 
     const allPublicProducts = [...ownProducts, ...sourcedProducts];
     const tagCounts = new Map();
@@ -152,8 +175,8 @@ function loadPublicFactoryProfiles(db) {
       tags,
       priceHint,
       priceRangeYuan: {
-        min: minYuan === Infinity ? 0 : minYuan,
-        max: maxYuan,
+        min: isBlind ? null : (minYuan === Infinity ? 0 : minYuan),
+        max: isBlind ? null : maxYuan,
         blind: isBlind,
       },
       sampleProducts,

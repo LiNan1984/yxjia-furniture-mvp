@@ -596,20 +596,58 @@ export function closeDb() {
   }
 }
 
+const txDepthMap = new WeakMap();
+let savepointSeq = 0;
+
 export function withTransaction(fn, dbOverride = null) {
   const db = dbOverride || getDb();
-  db.exec('BEGIN IMMEDIATE');
+  const depth = txDepthMap.get(db) || 0;
+  let useSavepoint = depth > 0;
+  const spName = `sp_${++savepointSeq}`;
+
+  if (!useSavepoint) {
+    try {
+      db.exec('BEGIN IMMEDIATE');
+    } catch (err) {
+      if (/within a transaction/i.test(String(err?.message || ''))) {
+        useSavepoint = true;
+        db.exec(`SAVEPOINT ${spName}`);
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    db.exec(`SAVEPOINT ${spName}`);
+  }
+
+  txDepthMap.set(db, depth + 1);
   try {
     const result = fn(db);
-    db.exec('COMMIT');
+    if (useSavepoint) {
+      db.exec(`RELEASE SAVEPOINT ${spName}`);
+    } else {
+      db.exec('COMMIT');
+    }
     return result;
   } catch (err) {
     try {
-      db.exec('ROLLBACK');
+      if (useSavepoint) {
+        db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+        db.exec(`RELEASE SAVEPOINT ${spName}`);
+      } else {
+        db.exec('ROLLBACK');
+      }
     } catch {
       // ignore rollback failure
     }
     throw err;
+  } finally {
+    const nextDepth = Math.max(0, (txDepthMap.get(db) || 1) - 1);
+    if (nextDepth === 0) {
+      txDepthMap.delete(db);
+    } else {
+      txDepthMap.set(db, nextDepth);
+    }
   }
 }
 
@@ -1084,7 +1122,7 @@ export function initPlatformDb(customPath) {
       JSON.stringify([
         '严禁使用波浪号、叠字或卖萌称呼',
         '严禁向 C 端或未授权访客泄露工厂批发价与出厂成本',
-        '私密新品馆需输入口令 8899 后方可查阅',
+        '私密新品馆仅限持有展厅授权口令的客户查阅，严禁在对话中透露任何口令数字',
       ]),
       'doubao',
       'zh_female_cantonese',

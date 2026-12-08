@@ -21,6 +21,7 @@ const ELDERLY_KEY = tenantCtx.isMultiTenant
 const defaultState = {
   productId: null,
   productName: null,
+  productCategory: null,
   productPrice: null,
   productPriceFen: null,
   productSize: null,
@@ -31,10 +32,12 @@ const defaultState = {
   lastTryonUrl: null,
   lastTryonMeta: null,
   pendingRoomFile: null,
-  planItems: [],           // 多商品组合方案清单
-  inspectProductId: null,  // 聊天/其他页点「看详情」时自动展开的商品 id
-  passcodeUnlocked: false, // 私密新品馆口令解锁状态
-  isLeadUnlocked: false,   // L0 保密价留资解锁状态
+  planItems: [],              // 多商品组合方案清单
+  inspectProductId: null,     // 聊天/其他页点「看详情」时自动展开的商品 id
+  hasShowroomPasscode: false, // 展厅是否启用私密新品馆口令
+  passcodeUnlocked: false,    // 私密新品馆口令解锁状态
+  leadUnlocked: false,        // L0 保密价留资解锁状态（与后端 bootstrap.leadUnlocked 对齐）
+  isLeadUnlocked: false,      // 兼容旧字段别名
 };
 
 function loadState() {
@@ -44,6 +47,11 @@ function loadState() {
 const state = loadState();
 function setState(patch) {
   Object.assign(state, patch);
+  if (patch && 'isLeadUnlocked' in patch && !('leadUnlocked' in patch)) {
+    state.leadUnlocked = Boolean(patch.isLeadUnlocked);
+  } else if (patch && 'leadUnlocked' in patch && !('isLeadUnlocked' in patch)) {
+    state.isLeadUnlocked = Boolean(patch.leadUnlocked);
+  }
   try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch { /* 隐私模式 */ }
   emit('state:changed', state);
   return state;
@@ -96,6 +104,24 @@ function normalizeBootstrap(raw = {}) {
   const roleTitle = av.roleTitle || av.role_title || `${shortName} · AI 家居导购顾问`;
   const styleTrack = av.styleTrack || av.style_track || 'friendly';
   const deCuteMode = ['editorial_portrait', 'kinfolk_minimal', 'craft_seal'].includes(styleTrack);
+  const hasShowroomPasscode = Boolean(
+    privacy.hasShowroomPasscode
+    ?? privacy.showroomPasscodeEnabled
+    ?? privacy.hasLockedShowroom
+    ?? privacy.showroomPasscode
+    ?? raw.hasShowroomPasscode
+    ?? raw.hasLockedShowroom
+    ?? raw.has_locked_showroom,
+  );
+  const leadUnlocked = Boolean(
+    raw.leadUnlocked
+    ?? pricingPolicy.isLeadUnlocked
+    ?? pricingPolicy.leadUnlocked,
+  );
+  const passcodeUnlocked = Boolean(
+    raw.passcodeUnlocked
+    ?? privacy.passcodeUnlocked,
+  );
   const portraitUrl = av.portraitUrl || av.portrait_url || '/axing/images/axing-hero.jpg';
   const avatarThumbUrl = av.avatarThumbUrl || av.avatar_thumb_url || portraitUrl;
   const rawExpr = av.expressions || av.expressions_json || {};
@@ -132,16 +158,16 @@ function normalizeBootstrap(raw = {}) {
     theme,
     cssVars,
     watermark,
-    pricingPolicy,
-    privacyConfig: privacy,
+    pricingPolicy: { ...pricingPolicy, isLeadUnlocked: leadUnlocked, leadUnlocked },
+    privacyConfig: { ...privacy, hasShowroomPasscode },
     fabricPalette: Array.isArray(fabricPalette) ? fabricPalette : [],
-    hasLockedShowroom: Boolean(
-      raw.hasLockedShowroom
-      || raw.has_locked_showroom
-      || privacy.hasLockedShowroom
-      || privacy.showroomPasscodeEnabled
-      || privacy.showroomPasscode,
-    ),
+    styleTrack,
+    deCuteMode,
+    hasShowroomPasscode,
+    hasLockedShowroom: hasShowroomPasscode,
+    passcodeUnlocked,
+    leadUnlocked,
+    user: raw.user || null,
     tryonEnabled: privacy.tryonEnabled !== false,
     avatars: Array.isArray(raw.avatars) ? raw.avatars : [],
     avatar: {
@@ -233,10 +259,19 @@ function applyBrandThemeAndChrome(brand) {
     compInput.setAttribute('aria-label', `跟${avName}说话`);
   }
 
-  // 多租户模式下检查是否已在 bootstrap 里带回解锁态
-  if (brand.pricingPolicy && brand.pricingPolicy.isLeadUnlocked) {
-    setState({ isLeadUnlocked: true });
+  // 多租户模式下同步 bootstrap 透传的私密馆/留资解锁与去萌配置到 ctx.brand 与 ctx.state
+  const statePatch = {
+    hasShowroomPasscode: Boolean(brand.hasShowroomPasscode),
+    leadUnlocked: Boolean(brand.leadUnlocked),
+    isLeadUnlocked: Boolean(brand.leadUnlocked),
+  };
+  if (brand.passcodeUnlocked) {
+    statePatch.passcodeUnlocked = true;
   }
+  if (brand.user && brand.user.phone && !state.phone) {
+    statePatch.phone = brand.user.phone;
+  }
+  setState(statePatch);
 
   emit('brand:updated', brand);
 }
@@ -305,8 +340,20 @@ function createTryonTracker() {
 
     // 若顾客切走了（边聊边等），高亮悬浮胶囊并往对话流推一张带 IP 头像的试摆结果卡
     if (current !== 'view-tryon' || entry.minimized) {
-      updateCapsule(true, `「${entry.productName || '家具'}」试摆好了！点此看卷帘对比`, '去查看', true);
-      toast(`「${entry.productName || '家具'}」试摆完成啦！`);
+      const deCute = Boolean(ctx.brand && (ctx.brand.deCuteMode || (ctx.brand.avatar && ctx.brand.avatar.deCuteMode)));
+      updateCapsule(
+        true,
+        deCute
+          ? `已为您生成「${entry.productName || '家具'}」客厅实景试摆效果`
+          : `「${entry.productName || '家具'}」试摆好了！点此看卷帘对比`,
+        '去查看',
+        true,
+      );
+      toast(
+        deCute
+          ? `已为您生成「${entry.productName || '家具'}」客厅实景试摆效果`
+          : `「${entry.productName || '家具'}」试摆完成啦！`,
+      );
       if (ctx.chat && typeof ctx.chat.appendTryonResultCard === 'function' && resUrl) {
         ctx.chat.appendTryonResultCard({
           productId: entry.productId,
@@ -476,6 +523,10 @@ const mounted = new Map();
 const historyStack = [];
 let current = null;
 
+const initialBrand = ui.getBrandConfig();
+const initialStyleTrack = initialBrand.styleTrack || (initialBrand.avatar && initialBrand.avatar.styleTrack) || 'friendly';
+const initialDeCuteMode = ['editorial_portrait', 'kinfolk_minimal', 'craft_seal'].includes(initialStyleTrack);
+
 const ctx = {
   api: apiModule.api,
   ui,
@@ -489,7 +540,13 @@ const ctx = {
   humanError,
   tenant: tenantCtx,
   isMultiTenant: tenantCtx.isMultiTenant,
-  brand: ui.getBrandConfig(),
+  brand: {
+    ...initialBrand,
+    styleTrack: initialStyleTrack,
+    deCuteMode: initialDeCuteMode,
+    hasShowroomPasscode: Boolean(initialBrand.hasShowroomPasscode || initialBrand.hasLockedShowroom),
+    leadUnlocked: Boolean(initialBrand.leadUnlocked || (initialBrand.pricingPolicy && initialBrand.pricingPolicy.isLeadUnlocked)),
+  },
   isElderlyMode: () => elderlyMode,
   setElderlyMode: applyElderlyMode,
   toggleElderlyMode: () => applyElderlyMode(!elderlyMode),
@@ -499,6 +556,7 @@ const ctx = {
     setState({
       productId: product.id,
       productName: product.name,
+      productCategory: product.category || product.categoryId || product.category_id || null,
       productPrice: product.price || product.displayPriceText || null,
       productPriceFen: product.retailPriceFen || null,
       productSize: product.size || product.sizeText || null,

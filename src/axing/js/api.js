@@ -65,6 +65,78 @@ export function getAnonId() {
   }
 }
 
+// 游客本地留资回执票据（按 tenant:<slug>:receipts-v1 隔离，保留最近 20 条）
+const MAX_SAVED_RECEIPTS = 20;
+
+function receiptStorageKey(slug) {
+  const s = String(slug || getTenantContext().tenantSlug || '').trim();
+  return s ? `tenant:${s}:receipts-v1` : '';
+}
+
+export function getSavedLeadReceipts(slug = '') {
+  const key = receiptStorageKey(slug);
+  if (!key || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const list = [];
+    for (const item of raw) {
+      const token = typeof item === 'string'
+        ? item.trim()
+        : String((item && (item.receiptToken || item.token)) || '').trim();
+      if (!token || seen.has(token)) continue;
+      seen.add(token);
+      if (typeof item === 'string') {
+        list.push({ receiptToken: token, leadId: '', leadType: '', createdAt: '' });
+      } else {
+        list.push({
+          ...item,
+          receiptToken: token,
+          leadId: item.leadId || item.id || '',
+          leadType: item.leadType || '',
+          createdAt: item.createdAt || '',
+        });
+      }
+      if (list.length >= MAX_SAVED_RECEIPTS) break;
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export function saveLeadReceipt(slug, receipt) {
+  const key = receiptStorageKey(slug);
+  if (!key || typeof localStorage === 'undefined') return [];
+  const token = typeof receipt === 'string'
+    ? receipt.trim()
+    : String((receipt && (receipt.receiptToken || receipt.token)) || '').trim();
+  if (!token) return getSavedLeadReceipts(slug);
+  const entry = typeof receipt === 'string'
+    ? { receiptToken: token, leadId: '', leadType: '', createdAt: new Date().toISOString() }
+    : {
+        receiptToken: token,
+        leadId: receipt.leadId || receipt.id || '',
+        leadType: receipt.leadType || '',
+        createdAt: receipt.createdAt || new Date().toISOString(),
+      };
+  const prev = getSavedLeadReceipts(slug).filter((x) => x.receiptToken !== token);
+  const next = [entry, ...prev].slice(0, MAX_SAVED_RECEIPTS);
+  try {
+    localStorage.setItem(key, JSON.stringify(next));
+  } catch { /* 隐私模式 */ }
+  return next;
+}
+
+export function getLeadByReceipt(token, slug = '') {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return Promise.reject(new ApiError('缺少回执凭证', 400));
+  const targetSlug = String(slug || getTenantContext().tenantSlug || '').trim();
+  const prefix = targetSlug ? `/api/t/${encodeURIComponent(targetSlug)}` : apiPrefix();
+  return req(`${prefix}/leads/receipt/${encodeURIComponent(cleanToken)}`);
+}
+
 function withTenantHeaders(options = {}) {
   const { isMultiTenant } = getTenantContext();
   if (!isMultiTenant) return options;
@@ -126,7 +198,9 @@ function chatGuideStreamImpl(input, handlers = {}) {
   const ac = new AbortController();
   const decoder = new TextDecoder();
   const { isMultiTenant, avatarId } = getTenantContext();
-  const streamUrl = `${apiPrefix()}/chat/guide/stream`;
+  const streamUrl = isMultiTenant
+    ? `${apiPrefix()}/chat/stream`
+    : '/api/chat/guide/stream';
   const payload = isMultiTenant
     ? { ...input, avatarId: input.avatarId || avatarId || undefined, anonId: getAnonId() || undefined }
     : input;
@@ -198,7 +272,9 @@ function chatGuideStreamImpl(input, handlers = {}) {
       if (!gotDone) (handlers.onDone || (() => {}))('');
     } catch {
       if (!ac.signal.aborted) {
-        (handlers.onError || (() => {}))('对话连接断了，再说一次好不好？');
+        (handlers.onError || (() => {}))(
+          isMultiTenant ? '对话连接已中断，请您再说明一次您的需求' : '对话连接断了，再说一次好不好？',
+        );
       }
     }
   };
@@ -312,7 +388,8 @@ export const api = {
   // 文字对话（非流式）
   chatGuide: (message, history = []) => {
     const { isMultiTenant, avatarId } = getTenantContext();
-    return req(`${apiPrefix()}/chat/guide`, json(
+    const url = isMultiTenant ? `${apiPrefix()}/chat` : '/api/chat/guide';
+    return req(url, json(
       isMultiTenant ? { message, history, avatarId: avatarId || undefined, anonId: getAnonId() || undefined } : { message, history },
     ));
   },
@@ -338,15 +415,25 @@ export const api = {
     }
   },
 
-  // 客厅照上传
-  uploadRoom: (file, extra = {}) => {
+  // 客厅照上传（/s/:slug 对齐 POST /api/t/:slug/rooms 并归一化 url/roomId/roomUrl）
+  uploadRoom: async (file, extra = {}) => {
+    const { isMultiTenant } = getTenantContext();
     const fd = new FormData();
     fd.append('file', file);
     if (extra.phone) fd.append('phone', extra.phone);
     if (extra.productId) fd.append('productId', extra.productId);
+    if (extra.roomType) fd.append('roomType', extra.roomType);
     const anonId = getAnonId();
     if (anonId) fd.append('anonId', anonId);
-    return req(`${apiPrefix()}/upload/room`, { method: 'POST', body: fd });
+    const uploadUrl = isMultiTenant ? `${apiPrefix()}/rooms` : '/api/upload/room';
+    const d = (await req(uploadUrl, { method: 'POST', body: fd })) || {};
+    const normalizedUrl = d.roomUrl || d.url || '';
+    return {
+      ...d,
+      url: normalizedUrl,
+      roomId: d.roomId || d.id || '',
+      roomUrl: normalizedUrl,
+    };
   },
 
   // 旧版匿名 AI 试摆（/axing 兼容）
@@ -425,11 +512,22 @@ export const api = {
   },
 
   // 线索 / 预约 / 小样申领 / 视频看厂 / 选配确认单
-  createLead: (payload) => {
+  createLead: async (payload) => {
     const anonId = getAnonId();
-    const { isMultiTenant } = getTenantContext();
+    const { isMultiTenant, tenantSlug } = getTenantContext();
     const body = { ...payload, anonId: payload.anonId || anonId || undefined };
-    if (isMultiTenant) return req(`${apiPrefix()}/leads`, json(body));
+    if (isMultiTenant) {
+      const res = await req(`${apiPrefix()}/leads`, json(body));
+      if (res && res.receiptToken && tenantSlug) {
+        saveLeadReceipt(tenantSlug, {
+          receiptToken: res.receiptToken,
+          leadId: res.id || (res.lead && res.lead.id) || '',
+          leadType: (res.lead && (res.lead.leadType || res.lead.lead_type)) || payload.leadType || 'appointment',
+          createdAt: (res.lead && (res.lead.createdAt || res.lead.created_at)) || new Date().toISOString(),
+        });
+      }
+      return res;
+    }
     // /axing 降级落到预约接口，保证任何场景都能真实提交成功
     return req('/api/appointments', json({
       name: payload.customerName || payload.name || '意向顾客',
@@ -440,6 +538,9 @@ export const api = {
       note: `[${payload.leadType || 'lead'}] ${payload.note || payload.address || ''}`.trim().slice(0, 480),
     }));
   },
+  saveLeadReceipt,
+  getSavedLeadReceipts,
+  getLeadByReceipt,
   myLeads: async (phone = '') => {
     const qs = new URLSearchParams();
     if (phone) qs.set('phone', phone);
@@ -463,7 +564,7 @@ export const api = {
       return req('/api/appointments', json(payload));
     }
     const intentItems = (payload.productIds || []).map((id) => ({ productId: id }));
-    return req(`${apiPrefix()}/leads`, json({
+    return api.createLead({
       leadType: 'appointment',
       name: payload.name,
       customerName: payload.name,
@@ -477,7 +578,7 @@ export const api = {
       intentItems,
       note: payload.note || '',
       anonId: getAnonId() || undefined,
-    }));
+    });
   },
   appointmentsByPhone: async (phone) => {
     if (!getTenantContext().isMultiTenant) {
@@ -584,11 +685,18 @@ export const api = {
     }
   },
   logout: async () => {
-    try {
-      return await req(`${apiPrefix()}/auth/logout`, json({}));
-    } catch {
-      return req('/api/auth/logout', json({})).catch(() => ({}));
+    const { isMultiTenant } = getTenantContext();
+    if (isMultiTenant) {
+      try {
+        return await req(`${apiPrefix()}/auth/logout`, json({}));
+      } catch (err) {
+        if (err && err.status === 404) {
+          return req('/api/auth/logout', json({})).catch(() => ({}));
+        }
+        return {};
+      }
     }
+    return req('/api/auth/logout', json({})).catch(() => ({}));
   },
   me: async () => {
     try {

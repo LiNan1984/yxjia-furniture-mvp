@@ -54,6 +54,7 @@ import {
   undoVoiceOp,
   listVoiceOps,
 } from '../services/voice-admin.js';
+import { isSafeWebhookUrl } from '../services/notify.js';
 
 const STUDIO_ROLES = new Set(['owner', 'operator', 'guide']);
 const DEMO_SLUGS = new Set(['yinxing', 'longjiang-muye', 'nankang-songhe']);
@@ -63,6 +64,12 @@ const VALID_SHOWROOM_LEVELS = new Set(['public', 'passcode', 'vip_dealer']);
 const VALID_CATEGORIES = new Set(['sofa', 'bed', 'cabinet', 'table', 'other']);
 const VALID_ROUNDING = new Set(['none', 'round_100', 'end_99']);
 const VALID_AI_PAYERS = new Set(['retailer', 'factory_subsidy']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
+const ALLOWED_CATALOG_MIMES = new Set(['text/csv', 'application/csv', 'application/vnd.ms-excel', 'application/json', 'text/plain']);
+const FORBIDDEN_UPLOAD_EXTS = new Set([
+  '.html', '.htm', '.xhtml', '.svg', '.svgz', '.js', '.mjs', '.cjs', '.jsx', '.ts',
+  '.php', '.asp', '.aspx', '.jsp', '.sh', '.bash', '.bat', '.cmd', '.ps1', '.exe', '.dll', '.xml',
+]);
 
 const CATEGORY_FALLBACK_IMAGE = {
   sofa: '/images/sofa-1.jpg',
@@ -85,7 +92,97 @@ async function getSharp() {
 const uploadAny = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024, files: 20 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(String(file?.originalname || '')).toLowerCase();
+    const mime = String(file?.mimetype || '').toLowerCase().trim();
+    if (ext && FORBIDDEN_UPLOAD_EXTS.has(ext)) {
+      const err = new Error(`不支持上传不安全的文件类型（${ext}）`);
+      err.status = 400;
+      return cb(err);
+    }
+    if (!ALLOWED_IMAGE_MIMES.has(mime) && !ALLOWED_CATALOG_MIMES.has(mime)) {
+      const err = new Error(`不支持的文件 MIME 类型（${mime || 'unknown'}），仅允许常见图片（JPG/PNG/WebP/GIF）或 CSV/JSON 表格`);
+      err.status = 400;
+      return cb(err);
+    }
+    return cb(null, true);
+  },
 });
+
+function hasValidImageMagicBytes(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+  // GIF: GIF87a / GIF89a
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true;
+  // WebP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46
+    && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isSafeImageUrl(rawUrl, tenantId = '') {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\s<>"'\0\r\n\\]/.test(trimmed)) return false;
+
+  // 允许安全公网 HTTPS 外链图片（防 SSRF）
+  if (/^https:\/\//i.test(trimmed)) {
+    if (!isSafeWebhookUrl(trimmed)) return false;
+    const ext = path.extname(trimmed.split('?')[0].split('#')[0]).toLowerCase();
+    return !FORBIDDEN_UPLOAD_EXTS.has(ext);
+  }
+
+  // 严禁其他任何协议头（javascript:, data:, http:, file:, // 等）
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
+    return false;
+  }
+
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    return false;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return false;
+  const pathOnly = decoded.split('?')[0].split('#')[0];
+  const ext = path.extname(pathOnly).toLowerCase();
+  if (ext && FORBIDDEN_UPLOAD_EXTS.has(ext)) return false;
+
+  const segs = pathOnly.split('/').filter(Boolean);
+  if (segs.length < 2 || segs.some((s) => s === '..' || s === '.')) return false;
+
+  if (segs[0] === 'images') return true;
+  if (segs[0] === 'axing' && segs[1] === 'images' && segs.length >= 3) return true;
+  if (segs[0] === 'uploads' && segs[1] === 'tenants' && tenantId && segs[2] === tenantId && segs.length >= 4) {
+    return true;
+  }
+  return false;
+}
+
+function isCategoryAllowedByLink(allowedCategoriesJson, categoryId) {
+  const allowed = safeJsonParse(allowedCategoriesJson, []);
+  if (!Array.isArray(allowed) || allowed.length === 0) return true;
+  return allowed.includes(categoryId);
+}
+
+function stripGuideSensitivePrices(item, role) {
+  if (role !== 'guide' || !item || typeof item !== 'object') return item;
+  const copy = { ...item };
+  delete copy.costPriceFen;
+  delete copy.cost_price_fen;
+  delete copy.wholesalePriceFen;
+  delete copy.wholesale_price_fen;
+  delete copy.supplyWholesaleFen;
+  delete copy.supplyWholesaleText;
+  return copy;
+}
 
 function maybeMultipart(middleware) {
   return (req, res, next) => {
@@ -287,6 +384,13 @@ function toFen(fenVal, yuanVal, fallbackText = '') {
 }
 
 async function saveProductImageBuffer(UPLOADS_DIR, tenantId, buffer, mimeType = 'image/jpeg') {
+  const normalizedMime = String(mimeType || '').toLowerCase().trim();
+  if (!ALLOWED_IMAGE_MIMES.has(normalizedMime)) {
+    const err = new Error('仅支持上传 JPG/PNG/WebP/GIF 格式的图片文件');
+    err.status = 400;
+    throw err;
+  }
+
   const dir = path.join(UPLOADS_DIR, 'tenants', tenantId, 'products');
   fs.mkdirSync(dir, { recursive: true });
 
@@ -302,11 +406,21 @@ async function saveProductImageBuffer(UPLOADS_DIR, tenantId, buffer, mimeType = 
         .toBuffer();
       ext = 'jpg';
     } catch {
-      const m = String(mimeType || '').split('/')[1];
+      if (!hasValidImageMagicBytes(buffer)) {
+        const err = new Error('文件内容不是有效的图片，已拒绝上传');
+        err.status = 400;
+        throw err;
+      }
+      const m = normalizedMime.split('/')[1];
       ext = ['png', 'webp', 'gif'].includes(m) ? m : 'jpg';
     }
   } else {
-    const m = String(mimeType || '').split('/')[1];
+    if (!hasValidImageMagicBytes(buffer)) {
+      const err = new Error('文件内容不是有效的图片，已拒绝上传');
+      err.status = 400;
+      throw err;
+    }
+    const m = normalizedMime.split('/')[1];
     ext = ['png', 'webp', 'gif'].includes(m) ? m : 'jpg';
   }
 
@@ -699,7 +813,7 @@ export function createStudioRouter(options = {}) {
   // ---------- 商家工作台鉴权中间件 ----------
   const requireStudioAuth = wrapAsync(async (req, res, next) => {
     const cookies = parseCookies(req);
-    const session = resolveSession({ headers: req.headers, cookies });
+    const session = resolveSession({ headers: req.headers, cookies }, { expectedScope: 'studio' });
 
     if (!session || session.scope !== 'studio') {
       return fail(res, 401, '请先登录商家工作台');
@@ -741,6 +855,17 @@ export function createStudioRouter(options = {}) {
     req.studioMemberships = validMemberships;
     return next();
   });
+
+  // ---------- RBAC 细粒度角色分权中间件 ----------
+  function requireStudioRoles(roles = ['owner', 'operator']) {
+    const allowed = new Set(roles);
+    return (req, res, next) => {
+      if (!req.memberRole || !allowed.has(req.memberRole)) {
+        return fail(res, 403, '当前角色无权执行此操作，请联系店铺主理人或运营管理员');
+      }
+      return next();
+    };
+  }
 
   // ---------- 1. POST /register（30 秒自助开厂 / 开店） ----------
   router.post('/register', wrapAsync(async (req, res) => {
@@ -897,7 +1022,7 @@ export function createStudioRouter(options = {}) {
       tenantId,
       scope: 'studio',
     });
-    res.append('Set-Cookie', buildSessionCookie(session.token, { maxAgeSec: 7 * 86400 }));
+    res.append('Set-Cookie', buildSessionCookie(session.token, { scope: 'studio', maxAgeSec: 7 * 86400 }));
 
     const tenantRow = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
 
@@ -950,7 +1075,7 @@ export function createStudioRouter(options = {}) {
       scope: 'studio',
     });
 
-    res.append('Set-Cookie', buildSessionCookie(session.token, { maxAgeSec: 7 * 86400 }));
+    res.append('Set-Cookie', buildSessionCookie(session.token, { scope: 'studio', maxAgeSec: 7 * 86400 }));
 
     return ok(res, {
       token: session.token,
@@ -976,8 +1101,9 @@ export function createStudioRouter(options = {}) {
 
   // ---------- 3. POST /logout ----------
   router.post('/logout', wrapAsync(async (req, res) => {
-    const token = extractSessionToken(req);
+    const token = extractSessionToken(req, { expectedScope: 'studio' });
     if (token) revokeSession(token);
+    res.append('Set-Cookie', clearSessionCookie('studio'));
     res.append('Set-Cookie', clearSessionCookie());
     return ok(res, { ok: true });
   }));
@@ -1017,7 +1143,7 @@ export function createStudioRouter(options = {}) {
       tenantId: tenant.id,
       scope: 'studio',
     });
-    res.append('Set-Cookie', buildSessionCookie(session.token, { maxAgeSec: 7 * 86400 }));
+    res.append('Set-Cookie', buildSessionCookie(session.token, { scope: 'studio', maxAgeSec: 7 * 86400 }));
 
     return ok(res, {
       token: session.token,
@@ -1108,16 +1234,20 @@ export function createStudioRouter(options = {}) {
     const ownDraftRow = db.prepare(`
       SELECT COUNT(*) AS cnt FROM products WHERE tenant_id = ? AND status = 'draft'
     `).get(tenantId);
-    const sourcedOnSaleRow = db.prepare(`
-      SELECT COUNT(*) AS cnt
+    const sourcedOnSaleRows = db.prepare(`
+      SELECT l.id, p.category_id, s.allowed_categories_json
       FROM store_catalog_listings l
       JOIN tenant_supply_links s
         ON s.factory_tenant_id = l.factory_tenant_id
        AND s.retailer_tenant_id = l.retailer_tenant_id
        AND s.status = 'active'
-      JOIN products p ON p.id = l.source_product_id AND p.status = 'on_sale'
+      JOIN products p
+        ON p.id = l.source_product_id
+       AND p.status = 'on_sale'
+       AND p.showroom_level = 'public'
       WHERE l.retailer_tenant_id = ? AND l.is_visible = 1
-    `).get(tenantId);
+    `).all(tenantId);
+    const sourcedOnSaleCount = sourcedOnSaleRows.filter((r) => isCategoryAllowedByLink(r.allowed_categories_json, r.category_id)).length;
 
     const avatarsRows = db.prepare(`
       SELECT * FROM avatars
@@ -1155,8 +1285,8 @@ export function createStudioRouter(options = {}) {
         cacheHitRate,
         ownProductsCount: Number(ownOnSaleRow?.cnt) || 0,
         draftProductsCount: Number(ownDraftRow?.cnt) || 0,
-        sourcedProductsCount: Number(sourcedOnSaleRow?.cnt) || 0,
-        onSaleProductsCount: (Number(ownOnSaleRow?.cnt) || 0) + (Number(sourcedOnSaleRow?.cnt) || 0),
+        sourcedProductsCount: sourcedOnSaleCount,
+        onSaleProductsCount: (Number(ownOnSaleRow?.cnt) || 0) + sourcedOnSaleCount,
         activeAvatarsCount,
       },
       subscription: formatSubscription(subRow),
@@ -1165,82 +1295,104 @@ export function createStudioRouter(options = {}) {
       networkSummary: {
         downstreamStoresCount: Number(downstreamCountRow?.cnt) || 0,
         upstreamFactoriesCount: Number(upstreamCountRow?.cnt) || 0,
-        claimedListingsCount: Number(sourcedOnSaleRow?.cnt) || 0,
+        claimedListingsCount: sourcedOnSaleCount,
       },
     });
   }));
 
   // ---------- 7. PUT /settings ----------
-  router.put('/settings', wrapAsync(async (req, res) => {
+  router.put('/settings', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
-    const tenant = req.tenant;
+    const tenantId = req.tenant.id;
     const body = req.body || {};
 
-    const curTheme = safeJsonParse(tenant.theme_config_json, {}) || {};
-    const curPricing = safeJsonParse(tenant.pricing_policy_json, {}) || {};
-    const curPrivacy = safeJsonParse(tenant.privacy_config_json, {}) || {};
-    const curNotify = safeJsonParse(tenant.notify_config_json, {}) || {};
-    const curPalette = safeJsonParse(tenant.fabric_palette_json, DEFAULT_FABRIC_PALETTE);
+    // 防 Webhook SSRF：校验 notifyConfig 中的外连 Webhook 地址必须为公网安全 HTTPS
+    if (body.notifyConfig && typeof body.notifyConfig === 'object') {
+      const wecomUrl = String(body.notifyConfig.wecomWebhookUrl || '').trim();
+      const webhookUrl = String(body.notifyConfig.webhookUrl || '').trim();
+      if (wecomUrl && !isSafeWebhookUrl(wecomUrl)) {
+        return fail(res, 400, '企业微信 Webhook 地址仅支持公网 HTTPS 地址，禁止填写内网或本机地址');
+      }
+      if (webhookUrl && !isSafeWebhookUrl(webhookUrl)) {
+        return fail(res, 400, '通知 Webhook 地址仅支持公网 HTTPS 地址，禁止填写内网或本机地址');
+      }
+    }
 
-    // 品牌色强制经 deriveThemeTokens 防丑钳位！
-    const seedHex = body.seedColor || body.theme?.seedHex || curTheme.seedHex || '#C8A86B';
-    const surfaceTone = body.surfaceTone || body.theme?.surfaceTone || curTheme.surfaceTone || 'warm';
-    const nextTheme = deriveThemeTokens(seedHex, surfaceTone);
+    const updated = withTransaction((tx) => {
+      const tenant = tx.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+      if (!tenant) {
+        const err = new Error('未找到对应门店/工厂租户');
+        err.status = 404;
+        throw err;
+      }
 
-    const nextPricing = body.pricingPolicy && typeof body.pricingPolicy === 'object'
-      ? { ...curPricing, ...body.pricingPolicy }
-      : curPricing;
+      const curTheme = safeJsonParse(tenant.theme_config_json, {}) || {};
+      const curPricing = safeJsonParse(tenant.pricing_policy_json, {}) || {};
+      const curPrivacy = safeJsonParse(tenant.privacy_config_json, {}) || {};
+      const curNotify = safeJsonParse(tenant.notify_config_json, {}) || {};
+      const curPalette = safeJsonParse(tenant.fabric_palette_json, DEFAULT_FABRIC_PALETTE);
 
-    const nextPrivacy = body.privacyConfig && typeof body.privacyConfig === 'object'
-      ? { ...curPrivacy, ...body.privacyConfig }
-      : curPrivacy;
+      // 品牌色强制经 deriveThemeTokens 防丑钳位！
+      const seedHex = body.seedColor || body.theme?.seedHex || curTheme.seedHex || '#C8A86B';
+      const surfaceTone = body.surfaceTone || body.theme?.surfaceTone || curTheme.surfaceTone || 'warm';
+      const nextTheme = deriveThemeTokens(seedHex, surfaceTone);
 
-    const nextNotify = body.notifyConfig && typeof body.notifyConfig === 'object'
-      ? { ...curNotify, ...body.notifyConfig }
-      : curNotify;
+      const nextPricing = body.pricingPolicy && typeof body.pricingPolicy === 'object'
+        ? { ...curPricing, ...body.pricingPolicy }
+        : curPricing;
 
-    const nextPalette = Array.isArray(body.fabricPalette) && body.fabricPalette.length > 0
-      ? body.fabricPalette
-      : curPalette;
+      const nextPrivacy = body.privacyConfig && typeof body.privacyConfig === 'object'
+        ? { ...curPrivacy, ...body.privacyConfig }
+        : curPrivacy;
 
-    const nextName = body.name !== undefined ? String(body.name).trim() || tenant.name : tenant.name;
-    const nextSlogan = body.slogan !== undefined ? String(body.slogan).trim() : tenant.slogan;
-    const nextType = ['factory', 'retailer', 'hybrid'].includes(body.tenantType) ? body.tenantType : tenant.tenant_type;
-    const nextBelt = body.industryBelt !== undefined ? String(body.industryBelt).trim() : tenant.industry_belt;
-    const nextCity = body.city !== undefined ? String(body.city).trim() : tenant.city;
-    const nextPhone = body.contactPhone !== undefined ? String(body.contactPhone).trim() : tenant.contact_phone;
-    const nextWechat = body.contactWechat !== undefined ? String(body.contactWechat).trim() : tenant.contact_wechat;
-    const nextAddress = body.address !== undefined ? String(body.address).trim() : tenant.address;
-    const nextHours = body.businessHours !== undefined ? String(body.businessHours).trim() : tenant.business_hours;
-    const now = new Date().toISOString();
+      const nextNotify = body.notifyConfig && typeof body.notifyConfig === 'object'
+        ? { ...curNotify, ...body.notifyConfig }
+        : curNotify;
 
-    db.prepare(`
-      UPDATE tenants
-      SET name = ?, slogan = ?, tenant_type = ?, industry_belt = ?, city = ?,
-          contact_phone = ?, contact_wechat = ?, address = ?, business_hours = ?,
-          theme_config_json = ?, pricing_policy_json = ?, privacy_config_json = ?,
-          notify_config_json = ?, fabric_palette_json = ?, updated_at = ?
-      WHERE id = ?
-    `).run(
-      nextName,
-      nextSlogan,
-      nextType,
-      nextBelt,
-      nextCity,
-      nextPhone,
-      nextWechat,
-      nextAddress,
-      nextHours,
-      JSON.stringify(nextTheme),
-      JSON.stringify(nextPricing),
-      JSON.stringify(nextPrivacy),
-      JSON.stringify(nextNotify),
-      JSON.stringify(nextPalette),
-      now,
-      tenant.id
-    );
+      const nextPalette = Array.isArray(body.fabricPalette) && body.fabricPalette.length > 0
+        ? body.fabricPalette
+        : curPalette;
 
-    const updated = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+      const nextName = body.name !== undefined ? String(body.name).trim() || tenant.name : tenant.name;
+      const nextSlogan = body.slogan !== undefined ? String(body.slogan).trim() : tenant.slogan;
+      const nextType = ['factory', 'retailer', 'hybrid'].includes(body.tenantType) ? body.tenantType : tenant.tenant_type;
+      const nextBelt = body.industryBelt !== undefined ? String(body.industryBelt).trim() : tenant.industry_belt;
+      const nextCity = body.city !== undefined ? String(body.city).trim() : tenant.city;
+      const nextPhone = body.contactPhone !== undefined ? String(body.contactPhone).trim() : tenant.contact_phone;
+      const nextWechat = body.contactWechat !== undefined ? String(body.contactWechat).trim() : tenant.contact_wechat;
+      const nextAddress = body.address !== undefined ? String(body.address).trim() : tenant.address;
+      const nextHours = body.businessHours !== undefined ? String(body.businessHours).trim() : tenant.business_hours;
+      const now = new Date().toISOString();
+
+      tx.prepare(`
+        UPDATE tenants
+        SET name = ?, slogan = ?, tenant_type = ?, industry_belt = ?, city = ?,
+            contact_phone = ?, contact_wechat = ?, address = ?, business_hours = ?,
+            theme_config_json = ?, pricing_policy_json = ?, privacy_config_json = ?,
+            notify_config_json = ?, fabric_palette_json = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        nextName,
+        nextSlogan,
+        nextType,
+        nextBelt,
+        nextCity,
+        nextPhone,
+        nextWechat,
+        nextAddress,
+        nextHours,
+        JSON.stringify(nextTheme),
+        JSON.stringify(nextPricing),
+        JSON.stringify(nextPrivacy),
+        JSON.stringify(nextNotify),
+        JSON.stringify(nextPalette),
+        now,
+        tenant.id
+      );
+
+      return tx.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+    }, db);
+
     return ok(res, { tenant: formatStudioTenant(updated) });
   }));
 
@@ -1269,7 +1421,7 @@ export function createStudioRouter(options = {}) {
       ORDER BY sort_order ASC, created_at DESC
     `).all(...ownParams);
 
-    const ownProducts = ownRows.map((row) => ({
+    const ownProducts = ownRows.map((row) => stripGuideSensitivePrices({
       ...formatProductForViewer(row, {
         viewerRole: req.memberRole,
         tenantPricingPolicy: pricingPolicy,
@@ -1277,7 +1429,7 @@ export function createStudioRouter(options = {}) {
       isSourced: false,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-    }));
+    }, req.memberRole));
 
     const sourcedRows = db.prepare(`
       SELECT
@@ -1293,21 +1445,26 @@ export function createStudioRouter(options = {}) {
         s.default_markup_ratio AS _markupRatio,
         s.price_rounding AS _priceRounding,
         s.ai_cost_payer AS _aiCostPayer,
+        s.allowed_categories_json AS _allowedCategoriesJson,
         ft.name AS _factoryName
       FROM store_catalog_listings l
       JOIN tenant_supply_links s
         ON s.factory_tenant_id = l.factory_tenant_id
        AND s.retailer_tenant_id = l.retailer_tenant_id
        AND s.status = 'active'
-      JOIN products p ON p.id = l.source_product_id
+      JOIN products p
+        ON p.id = l.source_product_id
+       AND p.status = 'on_sale'
+       AND p.showroom_level = 'public'
       JOIN tenants ft ON ft.id = l.factory_tenant_id
       WHERE l.retailer_tenant_id = ?
       ORDER BY l.sort_order ASC, l.updated_at DESC
     `).all(tenantId);
 
     const sourcedProducts = sourcedRows
+      .filter((r) => isCategoryAllowedByLink(r._allowedCategoriesJson, r.category_id))
       .filter((r) => (!categoryFilter || r.category_id === categoryFilter))
-      .map((row) => ({
+      .map((row) => stripGuideSensitivePrices({
         ...formatProductForViewer(row, {
           viewerRole: req.memberRole,
           tenantPricingPolicy: pricingPolicy,
@@ -1332,7 +1489,7 @@ export function createStudioRouter(options = {}) {
         customName: row._customName || '',
         customRetailFen: row._customRetailFen,
         updatedAt: row._listingUpdatedAt,
-      }));
+      }, req.memberRole));
 
     return ok(res, {
       ownProducts,
@@ -1351,6 +1508,11 @@ export function createStudioRouter(options = {}) {
       return fail(res, 400, '请输入商品名称');
     }
 
+    const explicitCover = String(body.coverImage || body.image || '').trim();
+    if (explicitCover && !isSafeImageUrl(explicitCover, tenantId)) {
+      return fail(res, 400, '商品主图地址不合法，仅允许站内图片、本租户上传图或安全公网 HTTPS 链接');
+    }
+
     const rec = buildProductInsertRecord(tenantId, body, 'on_sale');
     withTransaction((tx) => {
       insertProductRow(tx, rec);
@@ -1359,7 +1521,10 @@ export function createStudioRouter(options = {}) {
     const row = db.prepare('SELECT * FROM products WHERE id = ? AND tenant_id = ?').get(rec.id, tenantId);
     const pricingPolicy = safeJsonParse(req.tenant.pricing_policy_json, {}) || {};
     return ok(res, {
-      product: formatProductForViewer(row, { viewerRole: req.memberRole, tenantPricingPolicy: pricingPolicy }),
+      product: stripGuideSensitivePrices(
+        formatProductForViewer(row, { viewerRole: req.memberRole, tenantPricingPolicy: pricingPolicy }),
+        req.memberRole
+      ),
     }, 201);
   }));
 
@@ -1386,10 +1551,10 @@ export function createStudioRouter(options = {}) {
     const maxRetailFen = (body.maxRetailPriceFen !== undefined || body.maxRetailPriceYuan !== undefined)
       ? toFen(body.maxRetailPriceFen, body.maxRetailPriceYuan, '')
       : Math.max(minRetailFen, existing.max_retail_price_fen);
-    const wholesaleFen = (body.wholesalePriceFen !== undefined || body.wholesalePriceYuan !== undefined)
+    const wholesaleFen = (req.memberRole !== 'guide' && (body.wholesalePriceFen !== undefined || body.wholesalePriceYuan !== undefined))
       ? toFen(body.wholesalePriceFen, body.wholesalePriceYuan, '')
       : existing.wholesale_price_fen;
-    const costFen = (body.costPriceFen !== undefined || body.costPriceYuan !== undefined)
+    const costFen = (req.memberRole !== 'guide' && (body.costPriceFen !== undefined || body.costPriceYuan !== undefined))
       ? toFen(body.costPriceFen, body.costPriceYuan, '')
       : existing.cost_price_fen;
 
@@ -1415,6 +1580,9 @@ export function createStudioRouter(options = {}) {
     const suitableFor = body.suitableFor !== undefined ? String(body.suitableFor).trim() : existing.suitable_for;
     const placementTip = body.placementTip !== undefined ? String(body.placementTip).trim() : existing.placement_tip;
     const coverImage = body.coverImage !== undefined ? String(body.coverImage).trim() : existing.cover_image;
+    if (body.coverImage !== undefined && coverImage && !isSafeImageUrl(coverImage, tenantId)) {
+      return fail(res, 400, '商品主图地址不合法，仅允许站内图片、本租户上传图或安全 HTTPS 图片链接');
+    }
     const gallery = Array.isArray(body.gallery) ? body.gallery : safeJsonParse(existing.gallery_json, []);
     const craftProof = body.craftProof && typeof body.craftProof === 'object'
       ? { ...safeJsonParse(existing.craft_proof_json, {}), ...body.craftProof }
@@ -1487,7 +1655,7 @@ export function createStudioRouter(options = {}) {
     });
   }));
 
-  router.delete('/products/:id', wrapAsync(async (req, res) => {
+  router.delete('/products/:id', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const resDel = db.prepare('DELETE FROM products WHERE id = ? AND tenant_id = ?').run(req.params.id, req.tenant.id);
     if (resDel.changes === 0) {
@@ -1512,13 +1680,21 @@ export function createStudioRouter(options = {}) {
       let newImageUrl = '';
 
       if (uploaded && Buffer.isBuffer(uploaded.buffer)) {
-        newImageUrl = await saveProductImageBuffer(UPLOADS_DIR, tenantId, uploaded.buffer, uploaded.mimetype);
+        const uploadedMime = String(uploaded.mimetype || '').toLowerCase().trim();
+        if (!ALLOWED_IMAGE_MIMES.has(uploadedMime)) {
+          return fail(res, 400, '商品主图仅支持上传 JPG/PNG/WebP/GIF 格式的图片文件');
+        }
+        newImageUrl = await saveProductImageBuffer(UPLOADS_DIR, tenantId, uploaded.buffer, uploadedMime);
       } else if (req.body?.imageBase64) {
         const decoded = decodeBase64Image(req.body.imageBase64);
         if (!decoded) return fail(res, 400, '图片 Base64 格式无效');
         newImageUrl = await saveProductImageBuffer(UPLOADS_DIR, tenantId, decoded.buffer, decoded.mime);
       } else if (req.body?.imageUrl) {
-        newImageUrl = String(req.body.imageUrl).trim();
+        const candidateUrl = String(req.body.imageUrl).trim();
+        if (!isSafeImageUrl(candidateUrl, tenantId)) {
+          return fail(res, 400, '图片地址不合法，仅允许站内图片、本租户上传图或安全公网 HTTPS 链接');
+        }
+        newImageUrl = candidateUrl;
       } else {
         return fail(res, 400, '请上传图片文件或提供图片地址');
       }
@@ -1555,7 +1731,7 @@ export function createStudioRouter(options = {}) {
       let parsedItems = [];
 
       if (mode === 'photos') {
-        const imageFiles = files.filter((f) => /^image\//.test(f.mimetype || ''));
+        const imageFiles = files.filter((f) => ALLOWED_IMAGE_MIMES.has(String(f.mimetype || '').toLowerCase().trim()));
         const photoUrls = Array.isArray(body.photoUrls) ? body.photoUrls : [];
         if (imageFiles.length === 0 && photoUrls.length === 0) {
           return fail(res, 400, '请至少上传 1 张商品实拍图');
@@ -1585,6 +1761,9 @@ export function createStudioRouter(options = {}) {
         for (let i = 0; i < photoUrls.length; i += 1) {
           const url = String(photoUrls[i] || '').trim();
           if (!url) continue;
+          if (!isSafeImageUrl(url, tenantId)) {
+            return fail(res, 400, `第 ${i + 1} 张图片地址不合法，仅允许站内图片、本租户上传图或安全公网 HTTPS 链接`);
+          }
           const name = `${req.tenant.name.slice(0, 6)}新品 #${imageFiles.length + i + 1}`;
           parsedItems.push({
             name,
@@ -1606,7 +1785,7 @@ export function createStudioRouter(options = {}) {
         }
 
         // 若同时附带上传了图片，按顺序绑定给解析出的草稿
-        const imageFiles = files.filter((f) => /^image\//.test(f.mimetype || ''));
+        const imageFiles = files.filter((f) => ALLOWED_IMAGE_MIMES.has(String(f.mimetype || '').toLowerCase().trim()));
         for (let i = 0; i < Math.min(imageFiles.length, parsedItems.length); i += 1) {
           const url = await saveProductImageBuffer(UPLOADS_DIR, tenantId, imageFiles[i].buffer, imageFiles[i].mimetype);
           parsedItems[i].coverImage = url;
@@ -1785,7 +1964,7 @@ export function createStudioRouter(options = {}) {
     return ok(res, { avatar: formatStudioAvatar(updated) });
   }));
 
-  router.delete('/avatars/:id', wrapAsync(async (req, res) => {
+  router.delete('/avatars/:id', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.tenant.id;
     const avatarId = req.params.id;
@@ -1877,7 +2056,7 @@ export function createStudioRouter(options = {}) {
   }));
 
   // ---------- 11. 厂带百店网络 Network ----------
-  router.post('/network/invite', wrapAsync(async (req, res) => {
+  router.post('/network/invite', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenant = req.tenant;
     const body = req.body || {};
@@ -1931,39 +2110,50 @@ export function createStudioRouter(options = {}) {
       return fail(res, 400, '请输入源头工厂授权邀请码');
     }
 
-    const invite = db.prepare('SELECT * FROM dealer_invites WHERE UPPER(code) = ? LIMIT 1').get(code);
-    if (!invite) {
-      return fail(res, 404, '邀请码不存在，请向源头工厂主理人核实');
-    }
-    if (invite.factory_tenant_id === retailer.id) {
-      return fail(res, 400, '不能认领自家工厂的授权邀请码');
-    }
-    if (invite.expires_at && invite.expires_at < new Date().toISOString()) {
-      return fail(res, 400, '该邀请码已过期');
-    }
-    if (invite.used_count >= invite.max_uses) {
-      return fail(res, 400, '该邀请码使用名额已满');
-    }
-
-    const factory = db.prepare('SELECT id, slug, name, industry_belt, city FROM tenants WHERE id = ? AND status = \'active\'').get(invite.factory_tenant_id);
-    if (!factory) {
-      return fail(res, 404, '上游源头工厂当前不可用');
-    }
-
-    const markupRatio = Math.min(10, Math.max(1.0, Number(body.markupRatio) || Number(invite.default_markup_ratio) || 1.8));
     const priceRounding = VALID_ROUNDING.has(body.priceRounding) ? body.priceRounding : 'end_99';
     const allowedCategories = Array.isArray(body.allowedCategories) ? body.allowedCategories.filter((c) => VALID_CATEGORIES.has(c)) : [];
     const now = new Date().toISOString();
 
-    let linkId = '';
-    let claimedCount = 0;
+    const txResult = withTransaction((tx) => {
+      const invite = tx.prepare('SELECT * FROM dealer_invites WHERE UPPER(code) = ? LIMIT 1').get(code);
+      if (!invite) {
+        const err = new Error('邀请码不存在，请向源头工厂主理人核实');
+        err.status = 404;
+        throw err;
+      }
+      if (invite.factory_tenant_id === retailer.id) {
+        const err = new Error('不能认领自家工厂的授权邀请码');
+        err.status = 400;
+        throw err;
+      }
+      if (invite.expires_at && invite.expires_at < now) {
+        const err = new Error('该邀请码已过期');
+        err.status = 400;
+        throw err;
+      }
 
-    withTransaction((tx) => {
+      const factory = tx.prepare('SELECT id, slug, name, industry_belt, city FROM tenants WHERE id = ? AND status = \'active\'').get(invite.factory_tenant_id);
+      if (!factory) {
+        const err = new Error('上游源头工厂当前不可用');
+        err.status = 404;
+        throw err;
+      }
+
+      const markupRatio = Math.min(10, Math.max(1.0, Number(body.markupRatio) || Number(invite.default_markup_ratio) || 1.8));
       const existingLink = tx.prepare(`
         SELECT * FROM tenant_supply_links
         WHERE factory_tenant_id = ? AND retailer_tenant_id = ?
       `).get(factory.id, retailer.id);
 
+      // 安全红线：已被源头厂撤销的供货链接绝不允许下游门店用邀请码自行重新激活！
+      if (existingLink && existingLink.status === 'revoked') {
+        const err = new Error('您与该源头工厂的供货授权已被撤销，无法使用邀请码自行恢复，请联系源头厂主理人重新授权');
+        err.status = 403;
+        err.code = 'SUPPLY_LINK_REVOKED';
+        throw err;
+      }
+
+      let linkId = '';
       if (existingLink) {
         linkId = existingLink.id;
         tx.prepare(`
@@ -1973,6 +2163,18 @@ export function createStudioRouter(options = {}) {
           WHERE id = ?
         `).run(code, markupRatio, priceRounding, JSON.stringify(allowedCategories), invite.ai_cost_payer, linkId);
       } else {
+        // 原子条件扣减邀请码名额，彻底杜绝并发超发
+        const updInvite = tx.prepare(`
+          UPDATE dealer_invites
+          SET used_count = used_count + 1
+          WHERE code = ? AND used_count < max_uses
+        `).run(invite.code);
+        if (updInvite.changes !== 1) {
+          const err = new Error('该邀请码使用名额已满');
+          err.status = 400;
+          throw err;
+        }
+
         linkId = newId('link');
         tx.prepare(`
           INSERT INTO tenant_supply_links (
@@ -1990,7 +2192,6 @@ export function createStudioRouter(options = {}) {
           invite.ai_cost_payer,
           now
         );
-        tx.prepare('UPDATE dealer_invites SET used_count = used_count + 1 WHERE code = ?').run(invite.code);
       }
 
       const factoryProducts = tx.prepare(`
@@ -2003,6 +2204,7 @@ export function createStudioRouter(options = {}) {
         ? factoryProducts.filter((p) => allowedCategories.includes(p.category_id))
         : factoryProducts;
 
+      let claimedCount = 0;
       const storePrefix = retailer.name.slice(0, 4);
       filtered.forEach((p, idx) => {
         const existsListing = tx.prepare(`
@@ -2027,22 +2229,27 @@ export function createStudioRouter(options = {}) {
         }
         claimedCount += 1;
       });
+
+      return { linkId, factory, markupRatio, claimedCount };
     }, db);
 
+    const { linkId, factory, markupRatio, claimedCount } = txResult;
     const linkRow = db.prepare('SELECT * FROM tenant_supply_links WHERE id = ?').get(linkId);
     const listings = db.prepare(`
       SELECT l.id AS listingId, l.source_product_id AS sourceProductId, l.custom_name AS customName,
              l.is_visible AS isVisible, p.name AS sourceName, p.wholesale_price_fen AS supplyWholesaleFen,
              p.category_id AS categoryId, p.cover_image AS coverImage
       FROM store_catalog_listings l
-      JOIN products p ON p.id = l.source_product_id
+      JOIN products p ON p.id = l.source_product_id AND p.status = 'on_sale' AND p.showroom_level = 'public'
       WHERE l.retailer_tenant_id = ? AND l.factory_tenant_id = ?
       ORDER BY l.sort_order ASC
-    `).all(retailer.id, factory.id).map((r) => ({
-      ...r,
-      isVisible: Boolean(r.isVisible),
-      computedRetailFen: roundPriceFen((Number(r.supplyWholesaleFen) || 0) * markupRatio, priceRounding),
-    }));
+    `).all(retailer.id, factory.id)
+      .filter((r) => isCategoryAllowedByLink(linkRow.allowed_categories_json, r.categoryId))
+      .map((r) => stripGuideSensitivePrices({
+        ...r,
+        isVisible: Boolean(r.isVisible),
+        computedRetailFen: roundPriceFen((Number(r.supplyWholesaleFen) || 0) * markupRatio, priceRounding),
+      }, req.memberRole));
 
     return ok(res, {
       link: {
@@ -2073,7 +2280,11 @@ export function createStudioRouter(options = {}) {
         s.ai_cost_payer AS aiCostPayer, s.created_at AS createdAt,
         t.name AS retailerName, t.slug AS retailerSlug, t.city AS retailerCity,
         (SELECT COUNT(*) FROM store_catalog_listings l
-         WHERE l.retailer_tenant_id = s.retailer_tenant_id AND l.factory_tenant_id = s.factory_tenant_id AND l.is_visible = 1) AS activeListingCount,
+         JOIN products sp ON sp.id = l.source_product_id AND sp.status = 'on_sale' AND sp.showroom_level = 'public'
+         WHERE l.retailer_tenant_id = s.retailer_tenant_id
+           AND l.factory_tenant_id = s.factory_tenant_id
+           AND l.is_visible = 1
+           AND s.status = 'active') AS activeListingCount,
         (SELECT COUNT(*) FROM tryon_jobs tj
          WHERE tj.tenant_id = s.retailer_tenant_id
            AND tj.source_product_id IN (SELECT id FROM products WHERE tenant_id = s.factory_tenant_id)) AS aggregateTryonCount
@@ -2126,7 +2337,7 @@ export function createStudioRouter(options = {}) {
       allowedCategories: safeJsonParse(row.allowedCategoriesJson, []),
     }));
 
-    // 门店认领商品清单（绝不返回上游出厂 cost_price_fen）
+    // 门店认领商品清单（强制过滤有效授权链 + 上游在售公开款 + 品类许可；绝不返回上游出厂 cost_price_fen；guide 导购同步剥离批发进货价）
     const claimedListings = db.prepare(`
       SELECT
         l.id AS listingId, l.factory_tenant_id AS factoryTenantId, l.source_product_id AS sourceProductId,
@@ -2135,38 +2346,46 @@ export function createStudioRouter(options = {}) {
         p.name AS sourceName, p.category_id AS categoryId, p.cover_image AS coverImage,
         p.wholesale_price_fen AS supplyWholesaleFen,
         s.default_markup_ratio AS markupRatio, s.price_rounding AS priceRounding,
+        s.allowed_categories_json AS allowedCategoriesJson,
         ft.name AS factoryName
       FROM store_catalog_listings l
       JOIN tenant_supply_links s
-        ON s.factory_tenant_id = l.factory_tenant_id AND s.retailer_tenant_id = l.retailer_tenant_id
-      JOIN products p ON p.id = l.source_product_id
+        ON s.factory_tenant_id = l.factory_tenant_id
+       AND s.retailer_tenant_id = l.retailer_tenant_id
+       AND s.status = 'active'
+      JOIN products p
+        ON p.id = l.source_product_id
+       AND p.status = 'on_sale'
+       AND p.showroom_level = 'public'
       JOIN tenants ft ON ft.id = l.factory_tenant_id
       WHERE l.retailer_tenant_id = ?
       ORDER BY l.sort_order ASC, l.updated_at DESC
-    `).all(tenantId).map((r) => {
-      const effectiveRetailFen = r.customRetailFen > 0
-        ? Number(r.customRetailFen)
-        : roundPriceFen((Number(r.supplyWholesaleFen) || 0) * (Number(r.markupRatio) || 1.8), r.priceRounding || 'end_99');
-      return {
-        listingId: r.listingId,
-        sourceProductId: r.sourceProductId,
-        factoryName: r.factoryName,
-        sourceName: r.sourceName,
-        customName: r.customName || r.sourceName,
-        categoryId: r.categoryId,
-        coverImage: r.coverImage,
-        isVisible: Boolean(r.isVisible),
-        supplyWholesaleFen: Number(r.supplyWholesaleFen) || 0,
-        supplyWholesaleText: formatFenToYuanText(r.supplyWholesaleFen),
-        customRetailFen: r.customRetailFen,
-        effectiveRetailFen,
-        effectiveRetailText: r.customPriceText || formatFenToYuanText(effectiveRetailFen, { suffix: ' 起' }),
-        markupRatio: Number(r.markupRatio) || 1.8,
-        priceRounding: r.priceRounding || 'end_99',
-        sortOrder: r.sortOrder,
-        updatedAt: r.updatedAt,
-      };
-    });
+    `).all(tenantId)
+      .filter((r) => isCategoryAllowedByLink(r.allowedCategoriesJson, r.categoryId))
+      .map((r) => {
+        const effectiveRetailFen = r.customRetailFen > 0
+          ? Number(r.customRetailFen)
+          : roundPriceFen((Number(r.supplyWholesaleFen) || 0) * (Number(r.markupRatio) || 1.8), r.priceRounding || 'end_99');
+        return stripGuideSensitivePrices({
+          listingId: r.listingId,
+          sourceProductId: r.sourceProductId,
+          factoryName: r.factoryName,
+          sourceName: r.sourceName,
+          customName: r.customName || r.sourceName,
+          categoryId: r.categoryId,
+          coverImage: r.coverImage,
+          isVisible: Boolean(r.isVisible),
+          supplyWholesaleFen: Number(r.supplyWholesaleFen) || 0,
+          supplyWholesaleText: formatFenToYuanText(r.supplyWholesaleFen),
+          customRetailFen: r.customRetailFen,
+          effectiveRetailFen,
+          effectiveRetailText: r.customPriceText || formatFenToYuanText(effectiveRetailFen, { suffix: ' 起' }),
+          markupRatio: Number(r.markupRatio) || 1.8,
+          priceRounding: r.priceRounding || 'end_99',
+          sortOrder: r.sortOrder,
+          updatedAt: r.updatedAt,
+        }, req.memberRole);
+      });
 
     return ok(res, {
       tenantType: req.tenant.tenant_type,
@@ -2184,11 +2403,20 @@ export function createStudioRouter(options = {}) {
     const listingId = req.params.listingId;
 
     const existing = db.prepare(`
-      SELECT * FROM store_catalog_listings
-      WHERE id = ? AND retailer_tenant_id = ?
+      SELECT l.*, s.allowed_categories_json AS _allowedCategoriesJson, p.category_id AS _categoryId
+      FROM store_catalog_listings l
+      JOIN tenant_supply_links s
+        ON s.factory_tenant_id = l.factory_tenant_id
+       AND s.retailer_tenant_id = l.retailer_tenant_id
+       AND s.status = 'active'
+      JOIN products p
+        ON p.id = l.source_product_id
+       AND p.status = 'on_sale'
+       AND p.showroom_level = 'public'
+      WHERE l.id = ? AND l.retailer_tenant_id = ?
     `).get(listingId, tenantId);
-    if (!existing) {
-      return fail(res, 404, '未找到该认领商品记录');
+    if (!existing || !isCategoryAllowedByLink(existing._allowedCategoriesJson, existing._categoryId)) {
+      return fail(res, 404, '未找到可用的认领商品记录（可能已被源头厂下架、设为私密或撤销授权）');
     }
 
     const body = req.body || {};
@@ -2231,7 +2459,7 @@ export function createStudioRouter(options = {}) {
     });
   }));
 
-  router.patch('/network/links/:linkId', wrapAsync(async (req, res) => {
+  router.patch('/network/links/:linkId', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.tenant.id;
     const linkId = req.params.linkId;
@@ -2247,6 +2475,11 @@ export function createStudioRouter(options = {}) {
     const body = req.body || {};
     const isRetailer = existing.retailer_tenant_id === tenantId;
     const isFactory = existing.factory_tenant_id === tenantId;
+
+    // 安全红线：仅上游源头厂可将 status 从 revoked 恢复为 active，严禁被撤销门店自行解封！
+    if (body.status === 'active' && existing.status !== 'active' && !isFactory) {
+      return fail(res, 403, '供货授权已被源头工厂撤销或未激活，仅源头工厂可恢复授权，请联系厂方主理人');
+    }
 
     const defaultMarkupRatio = (isRetailer && body.defaultMarkupRatio !== undefined)
       ? Math.min(10, Math.max(1.0, Number(body.defaultMarkupRatio) || existing.default_markup_ratio))
@@ -2290,7 +2523,7 @@ export function createStudioRouter(options = {}) {
     return ok(res, preview);
   }));
 
-  router.post('/voice-admin/:opId/apply', wrapAsync(async (req, res) => {
+  router.post('/voice-admin/:opId/apply', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const result = applyVoiceOp({
       tenantId: req.tenant.id,
       opId: req.params.opId,
@@ -2298,7 +2531,7 @@ export function createStudioRouter(options = {}) {
     return ok(res, result);
   }));
 
-  router.post('/voice-admin/:opId/undo', wrapAsync(async (req, res) => {
+  router.post('/voice-admin/:opId/undo', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const result = undoVoiceOp({
       tenantId: req.tenant.id,
       opId: req.params.opId,

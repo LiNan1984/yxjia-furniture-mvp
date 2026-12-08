@@ -83,6 +83,11 @@ export async function mount(root, ctx) {
   const authSlot = el('div');
   stack.appendChild(authSlot);
   let smsTimer = null;
+  let serverLoggedIn = false;
+
+  const isDeCute = () => Boolean(
+    ctx.brand && (ctx.brand.deCuteMode || (ctx.brand.avatar && ctx.brand.avatar.deCuteMode)),
+  );
 
   function renderLoggedIn(phone) {
     const s = currentStore(ctx);
@@ -96,15 +101,22 @@ export async function mount(root, ctx) {
           ]),
           avatar('sm'),
         ]),
-        axingSay(`登录好啦。您在本店的试摆方案、小样申领和预约记录，${s.ipName}都记在这个手机号下。`, { small: true }),
+        axingSay(
+          isDeCute()
+            ? `已登录成功。您在本展厅的试摆方案、小样申领与预约记录均已同步至当前手机号。`
+            : `登录好啦。您在本店的试摆方案、小样申领和预约记录，${s.ipName}都记在这个手机号下。`,
+          { small: true },
+        ),
         el('button.btn.btn--ghost.btn--block', {
           type: 'button',
           text: '退出登录',
           onclick: async () => {
             try { await api.logout(); } catch { /* ignore */ }
+            serverLoggedIn = false;
             ctx.setState({ phone: '' });
             ctx.toast('已退出，本机不保留手机号了');
             renderLoggedOut();
+            if (ctx.isMultiTenant) refreshTenantRecords();
           },
         }),
       ]),
@@ -166,6 +178,7 @@ export async function mount(root, ctx) {
       try {
         const data = await api.login(phone, code);
         const realPhone = (data && data.user && data.user.phone) || phone;
+        serverLoggedIn = true;
         ctx.setState({ phone: realPhone, isLeadUnlocked: true });
         ctx.toast(`登录成功，${realPhone}`);
         renderLoggedIn(realPhone);
@@ -203,13 +216,18 @@ export async function mount(root, ctx) {
   if (ctx.state.phone) renderLoggedIn(ctx.state.phone);
   else renderLoggedOut();
 
-  api.me().then((data) => {
+  const meReady = api.me().then((data) => {
     const p = data && data.user && data.user.phone;
+    serverLoggedIn = Boolean(p);
     if (p && !ctx.state.phone) {
       ctx.setState({ phone: p, isLeadUnlocked: true });
       renderLoggedIn(p);
     }
-  }).catch(() => { /* 未登录，静默 */ });
+    return serverLoggedIn;
+  }).catch(() => {
+    serverLoggedIn = false;
+    return false;
+  });
 
   // 修复原登录状态监听写反的 Bug：#ax-me-phone 存在意味着当前正显示「未登录表单」！
   cleanups.push(ctx.on('state:changed', (s) => {
@@ -248,9 +266,84 @@ export async function mount(root, ctx) {
   // ---------- 多租户页内「本厂记录」（预约 / 小样 / 视频看厂 / 选配单 / 试摆记录） ----------
   const recordsSlot = el('div.stack.stack--sm');
   let activeRecordTab = 'leads';
+  let refreshSeq = 0;
+
+  async function loadGuestReceiptLeads() {
+    const slug = (ctx.tenant && ctx.tenant.tenantSlug) || (ctx.brand && ctx.brand.tenantSlug) || '';
+    const saved = typeof api.getSavedLeadReceipts === 'function'
+      ? api.getSavedLeadReceipts(slug)
+      : [];
+    if (!saved.length || typeof api.getLeadByReceipt !== 'function') {
+      return { leads: [], fromReceipts: true, savedCount: 0 };
+    }
+    const settled = await Promise.allSettled(
+      saved.map((item) => {
+        const token = typeof item === 'string' ? item : item.receiptToken;
+        return api.getLeadByReceipt(token, slug);
+      }),
+    );
+    const leads = [];
+    const seenIds = new Set();
+    settled.forEach((res, idx) => {
+      if (res.status !== 'fulfilled' || !res.value) return;
+      const lead = res.value.lead || res.value;
+      if (!lead || typeof lead !== 'object') return;
+      const id = lead.id || `rcpt-${idx}`;
+      if (seenIds.has(id)) return;
+      seenIds.add(id);
+      const token = typeof saved[idx] === 'string' ? saved[idx] : saved[idx].receiptToken;
+      leads.push({ ...lead, receiptToken: token, _fromReceipt: true });
+    });
+    return { leads, fromReceipts: true, savedCount: saved.length };
+  }
+
+  function renderLeadCard(l) {
+    const typeKey = l.leadType || l.lead_type || 'appointment';
+    const createdStr = (l.createdAt || l.created_at || '').slice(0, 10);
+    const when = [l.visitDate || l.visit_date || createdStr, l.visitSlot || l.visit_slot]
+      .filter(Boolean)
+      .join(' ');
+    const items = Array.isArray(l.intentItems) ? l.intentItems : [];
+    const itemNames = items
+      .map((x) => (typeof x === 'string' ? x : (x && (x.name || x.productName || x.productId))))
+      .filter(Boolean);
+    const whoLine = [l.customerName || l.customer_name, l.customerPhone || l.customer_phone]
+      .filter(Boolean)
+      .join(' · ');
+    const statusText = l.status || '已收到';
+
+    return el('div.card', {
+      'data-lead-id': l.id || '',
+      'data-lead-type': typeKey,
+      'data-lead-source': l._fromReceipt ? 'receipt' : 'account',
+    }, [
+      el('div.card__body.stack.stack--sm', { style: 'gap:6px;' }, [
+        el('div.row.row--between', { style: 'gap:8px;' }, [
+          el('strong', { text: LEAD_TYPE_LABEL[typeKey] || '服务登记', style: 'font-size:14px;font-weight:500;' }),
+          el('div.row', { style: 'gap:6px;align-items:center;' }, [
+            l._fromReceipt
+              ? el('span.tiny', {
+                text: '游客回执',
+                style: 'padding:2px 7px;border-radius:999px;background:var(--c-brand-soft);color:var(--c-apricot-ink);font-size:11px;',
+              })
+              : null,
+            el('span.tiny.muted', { text: statusText }),
+          ].filter(Boolean)),
+        ]),
+        el('div.tiny.muted', { text: `编号 ${l.id || '—'}${when ? ` · ${when}` : ''}` }),
+        whoLine ? el('div.tiny.muted', { text: `留资信息：${whoLine}` }) : null,
+        itemNames.length
+          ? el('div.tiny.muted', { text: `意向款式：${itemNames.join('、')}` })
+          : null,
+        l.address ? el('div.tiny.muted', { text: `寄样/收件地址：${l.address}` }) : null,
+        l.note ? el('div', { text: l.note, style: 'font-size:12.5px;color:var(--c-gray);line-height:1.5;' }) : null,
+      ].filter(Boolean)),
+    ]);
+  }
 
   async function refreshTenantRecords() {
     if (!ctx.isMultiTenant) return;
+    const seq = ++refreshSeq;
     recordsSlot.replaceChildren(el('div.loading-line', { text: '正在加载本展厅记录…' }));
 
     const tabs = el('div.ax-record-tabs', {}, [
@@ -270,35 +363,57 @@ export async function mount(root, ctx) {
 
     const body = el('div.stack.stack--sm');
     if (activeRecordTab === 'leads') {
-      try {
-        const data = await api.myLeads(ctx.state.phone || '');
-        const leads = (data && (data.leads || data.appointments)) || [];
-        const visibleLeads = leads.filter((l) => (l.leadType || l.lead_type) !== 'tryon_radar');
-        if (!visibleLeads.length) {
-          body.appendChild(el('div.empty', { text: '在本展厅暂无预约、小样或视频看厂记录' }));
-        } else {
-          visibleLeads.forEach((l) => {
-            const typeKey = l.leadType || l.lead_type || 'appointment';
-            const when = [l.visitDate || l.visit_date || (l.createdAt || l.created_at || '').slice(0, 10), l.visitSlot || l.visit_slot]
-              .filter(Boolean).join(' ');
-            body.appendChild(el('div.card', {}, [
-              el('div.card__body.stack.stack--sm', { style: 'gap:6px;' }, [
-                el('div.row.row--between', {}, [
-                  el('strong', { text: LEAD_TYPE_LABEL[typeKey] || '服务登记', style: 'font-size:14px;font-weight:500;' }),
-                  el('span.tiny.muted', { text: l.status || '已收到' }),
-                ]),
-                el('div.tiny.muted', { text: `编号 ${l.id || '—'} · ${when}` }),
-                l.note ? el('div', { text: l.note, style: 'font-size:12.5px;color:var(--c-gray);line-height:1.5;' }) : null,
-              ].filter(Boolean)),
-            ]));
-          });
+      await meReady;
+      if (seq !== refreshSeq) return;
+
+      let visibleLeads = [];
+      let loadedFromReceipts = false;
+
+      if (serverLoggedIn) {
+        try {
+          const data = await api.myLeads(ctx.state.phone || '');
+          const serverLeads = ((data && (data.leads || data.appointments)) || [])
+            .filter((l) => (l.leadType || l.lead_type) !== 'tryon_radar');
+          visibleLeads = serverLeads;
+          // 同时合并本机刚提交但尚未关联手机号的游客回执，避免漏显
+          const guestRes = await loadGuestReceiptLeads();
+          const existingIds = new Set(visibleLeads.map((l) => l.id).filter(Boolean));
+          guestRes.leads
+            .filter((l) => (l.leadType || l.lead_type) !== 'tryon_radar' && (!l.id || !existingIds.has(l.id)))
+            .forEach((l) => visibleLeads.push(l));
+        } catch {
+          const guestRes = await loadGuestReceiptLeads();
+          visibleLeads = guestRes.leads.filter((l) => (l.leadType || l.lead_type) !== 'tryon_radar');
+          loadedFromReceipts = true;
         }
-      } catch {
-        body.appendChild(el('div.empty', { text: '登录后可同步查看您在本展厅的全部预约与小样记录' }));
+      } else {
+        // 未登录游客态：跳过会 401 的 /leads/mine，直接并发校验本机保存的 receiptTokens
+        const guestRes = await loadGuestReceiptLeads();
+        visibleLeads = guestRes.leads.filter((l) => (l.leadType || l.lead_type) !== 'tryon_radar');
+        loadedFromReceipts = true;
+      }
+
+      if (seq !== refreshSeq) return;
+
+      if (!visibleLeads.length) {
+        body.appendChild(el('div.empty', {
+          text: serverLoggedIn
+            ? '在本展厅暂无预约、小样、视频看厂或选配确认记录'
+            : '在本展厅暂无留资回执；提交预约/小样/看厂/选配单后可免登录直接在此查看回执，登录手机号可跨设备同步',
+        }));
+      } else {
+        if (loadedFromReceipts) {
+          body.appendChild(el('div.tiny.muted', {
+            text: `已通过本机回执凭证为您拉取 ${visibleLeads.length} 条服务单（免登录可查，登录手机号可跨设备同步）`,
+            style: 'line-height:1.6;',
+          }));
+        }
+        visibleLeads.forEach((l) => body.appendChild(renderLeadCard(l)));
       }
     } else {
       try {
         const data = await api.listTryonJobs();
+        if (seq !== refreshSeq) return;
         const jobs = (data && (data.jobs || data.tryons || (Array.isArray(data) ? data : []))) || [];
         if (!jobs.length) {
           body.appendChild(el('div.empty', { text: '还没有试摆记录，传一张客厅照马上试摆！' }));
@@ -328,6 +443,7 @@ export async function mount(root, ctx) {
       }
     }
 
+    if (seq !== refreshSeq) return;
     recordsSlot.replaceChildren(
       el('p.sec-eyebrow', { text: 'MY SHOWROOM RECORDS · 本展厅记录' }),
       tabs,
@@ -338,6 +454,10 @@ export async function mount(root, ctx) {
   if (ctx.isMultiTenant) {
     stack.appendChild(recordsSlot);
     refreshTenantRecords();
+    cleanups.push(ctx.on('lead:created', () => refreshTenantRecords()));
+    cleanups.push(ctx.on('view:changed', (viewId) => {
+      if (viewId === 'view-me') refreshTenantRecords();
+    }));
   }
 
   // ---------- 页内快捷入口（彻底去除硬跳 /my-orders 导致跳出新界面的断裂体验，严格私域隔离） ----------
