@@ -339,6 +339,10 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
       clonedVoiceSample: '',
       cloneRecording: false,
       cloneSeconds: 0,
+      biometricConsentId: '',
+      biometricSubjectName: tenant.name ? `${tenant.name.slice(0, 8)}主理人` : '',
+      biometricSubjectPhone: tenant.contactPhone || '',
+      biometricDeclared: false,
       sellingPoints: [
         '源头厂直供，全实木承重内架质保十年',
         '支持 A-D 四档面料自由选配与免费寄色卡',
@@ -488,16 +492,34 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
           </div>
 
           <div class="field" style="margin-bottom:0;">
-            <label>可选：上传老板 / 老板娘 / 主理人照片（自动柔光莫兰迪棚拍精修）</label>
+            <label>可选：上传老板 / 老板娘 / 主理人照片（自动柔光莫兰迪棚拍精修 · 须本人肖像授权）</label>
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               ${w.customPhotoBase64
                 ? `<img src="${w.customPhotoBase64}" alt="已上传照片" style="width:58px;height:58px;border-radius:50%;object-fit:cover;border:2px solid var(--brand-ink);" />`
                 : `<div style="width:58px;height:58px;border-radius:50%;background:var(--surface-soft);display:grid;place-items:center;font-size:22px;">👤</div>`}
-              <label class="btn btn--outline btn--sm" style="cursor:pointer;">
+              <label class="btn btn--outline btn--sm" id="w-photo-upload-label" style="cursor:pointer;">
                 📷 ${w.customPhotoBase64 ? '更换主理人照片' : '上传真人照片（选填）'}
                 <input id="w-photo-input" type="file" accept="image/*" hidden />
               </label>
               ${w.customPhotoBase64 ? `<button type="button" class="btn btn--ghost btn--sm" id="w-clear-photo">移除照片</button>` : ''}
+              ${w.biometricConsentId ? `<span class="badge badge--success">✅ 已留痕本人肖像/声纹授权</span>` : ''}
+            </div>
+            <div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--cream);border:1px solid var(--stone);font-size:12.5px;">
+              <div style="font-weight:700;margin-bottom:6px;">🛡️ 《深度合成 / 民法典》本人 10 秒肖像与声纹授权留痕（上传真人照片或克隆声纹前必签）</div>
+              <div class="form-grid-2" style="gap:8px;margin-bottom:6px;">
+                <input id="w-bio-name" type="text" value="${escHtml(w.biometricSubjectName)}" placeholder="授权人真实姓名（如：张建国）" style="min-height:36px;padding:0 10px;font-size:12.5px;" />
+                <input id="w-bio-phone" type="tel" maxlength="11" value="${escHtml(w.biometricSubjectPhone)}" placeholder="授权人手机号（选填）" style="min-height:36px;padding:0 10px;font-size:12.5px;" />
+              </div>
+              <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;line-height:1.5;">
+                <input id="w-bio-declare" type="checkbox" ${w.biometricDeclared ? 'checked' : ''} style="width:16px;height:16px;margin-top:2px;flex:0 0 auto;" />
+                <span>本人已确认并朗读 10 秒授权声明：“本人授权本展厅将本人肖像/声纹用于 AI 导购展示，相关证明哈希已入库备查，本人随时可撤回。”</span>
+              </label>
+              <div style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn--soft btn--sm" id="w-bio-sign-btn">
+                  ${w.biometricConsentId ? '✓ 已完成合规授权留痕' : '签署并写入授权留痕'}
+                </button>
+                ${w.biometricConsentId ? `<span style="font-size:11.5px;color:var(--success);">留痕编号：${escHtml(w.biometricConsentId)}</span>` : ''}
+              </div>
             </div>
           </div>
         `;
@@ -573,7 +595,17 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
             </div>
 
             <div style="margin:10px 0;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.08);font-size:13px;">
-              标准朗读词：“欢迎光临${escHtml(tenant.name)}，拍张客厅照片发给我，我马上帮您免费试摆看真实比例。”
+              标准 10 秒授权与声纹朗读词：“本人${escHtml(w.biometricSubjectName || '本人')}确认授权${escHtml(tenant.name)}使用本人声线用于 AI 导购播报。欢迎光临，拍张客厅照片发给我，我马上帮您免费试摆看真实比例。”
+            </div>
+
+            <div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;">
+              ${w.biometricConsentId
+                ? `<span class="badge badge--success">✅ 已完成本人 10 秒声纹授权留痕（${escHtml(w.biometricConsentId)}）</span>`
+                : `<input id="w-bio-name-step3" type="text" value="${escHtml(w.biometricSubjectName)}" placeholder="授权人姓名（必填）" style="min-height:34px;padding:0 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.12);color:#FFF;width:150px;" />
+                   <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                     <input id="w-bio-declare-step3" type="checkbox" ${w.biometricDeclared ? 'checked' : ''} style="width:16px;height:16px;" />
+                     <span>确认本人 10 秒声纹授权并写入留痕</span>
+                   </label>`}
             </div>
 
             <div class="voice-wave${w.cloneRecording ? ' recording' : ''}" aria-hidden="true">
@@ -754,6 +786,7 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
           voiceId: w.voiceId,
           dialect: w.dialect,
           clonedVoiceSample: w.clonedVoiceSample,
+          biometricConsentId: w.biometricConsentId || undefined,
           slogan: tenant.slogan || '',
           sellingPoints: w.sellingPoints.map((s) => s.trim()).filter(Boolean),
           priceMode: w.priceMode,
@@ -825,6 +858,57 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
         });
       });
 
+      const ensureBiometricConsent = async (consentType) => {
+        if (w.biometricConsentId) return true;
+        const subjectName = String(w.biometricSubjectName || '').trim();
+        if (!subjectName) {
+          showToast('请先填写本人真实姓名（肖像/声纹权利人）并勾选授权声明', 'error');
+          return false;
+        }
+        if (!w.biometricDeclared) {
+          showToast('请先勾选《本人 10 秒肖像/声纹授权声明》后再操作', 'error');
+          return false;
+        }
+        try {
+          const res = await StudioApi.createBiometricConsent({
+            subjectName,
+            subjectPhone: String(w.biometricSubjectPhone || '').trim(),
+            consentType,
+            declarationText: `本人${subjectName}确认授权本展厅将本人肖像/声纹用于AI导购展示，随时可撤回`,
+          });
+          w.biometricConsentId = res?.consent?.id || '';
+          showToast('✅ 已完成本人 10 秒生物特征授权留痕入库', 'success');
+          return Boolean(w.biometricConsentId);
+        } catch (err) {
+          showToast(err.message || '写入生物特征授权留痕失败', 'error');
+          return false;
+        }
+      };
+
+      contentEl.querySelector('#w-bio-name')?.addEventListener('input', (e) => {
+        w.biometricSubjectName = e.target.value;
+      });
+      contentEl.querySelector('#w-bio-phone')?.addEventListener('input', (e) => {
+        w.biometricSubjectPhone = e.target.value;
+      });
+      contentEl.querySelector('#w-bio-declare')?.addEventListener('change', (e) => {
+        w.biometricDeclared = Boolean(e.target.checked);
+      });
+      contentEl.querySelector('#w-bio-sign-btn')?.addEventListener('click', async () => {
+        const okSign = await ensureBiometricConsent('both');
+        if (okSign) renderWizard();
+      });
+      contentEl.querySelector('#w-photo-upload-label')?.addEventListener('click', async (e) => {
+        if (!w.biometricConsentId) {
+          e.preventDefault();
+          const okSign = await ensureBiometricConsent('portrait_likeness');
+          if (okSign) {
+            renderWizard();
+            contentEl.querySelector('#w-photo-input')?.click();
+          }
+        }
+      });
+
       contentEl.querySelector('#w-photo-input')?.addEventListener('change', (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -881,6 +965,13 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
         });
       });
 
+      contentEl.querySelector('#w-bio-name-step3')?.addEventListener('input', (e) => {
+        w.biometricSubjectName = e.target.value;
+      });
+      contentEl.querySelector('#w-bio-declare-step3')?.addEventListener('change', (e) => {
+        w.biometricDeclared = Boolean(e.target.checked);
+      });
+
       contentEl.querySelector('#w-record-voice-btn')?.addEventListener('click', async () => {
         if (w.cloneRecording) {
           stopRecordingCleanup();
@@ -889,6 +980,8 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
           renderWizard();
           return;
         }
+        const okConsent = await ensureBiometricConsent('voice_clone');
+        if (!okConsent) return;
         w.cloneSeconds = 0;
         w.cloneRecording = true;
         try {
@@ -914,10 +1007,16 @@ export function createAvatarsTab({ mountEl, getContext, onAvatarsUpdated }) {
         }, 1000);
       });
 
-      contentEl.querySelector('#w-sim-clone-btn')?.addEventListener('click', () => {
+      contentEl.querySelector('#w-sim-clone-btn')?.addEventListener('click', async () => {
         stopRecordingCleanup();
+        if (!w.biometricConsentId) {
+          w.biometricDeclared = true;
+          if (!w.biometricSubjectName) w.biometricSubjectName = `${tenant.name.slice(0, 6)}主理人`;
+          const okConsent = await ensureBiometricConsent('voice_clone');
+          if (!okConsent) return;
+        }
         w.clonedVoiceSample = `voice_boss_demo_${Date.now().toString(36)}_15s`;
-        showToast('已快速完成 15 秒老板声纹克隆演示样本绑定！', 'success');
+        showToast('已完成授权留痕并绑定 15 秒老板声纹演示样本！', 'success');
         renderWizard();
       });
 

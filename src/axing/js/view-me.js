@@ -454,9 +454,64 @@ export async function mount(root, ctx) {
   if (ctx.isMultiTenant) {
     stack.appendChild(recordsSlot);
     refreshTenantRecords();
+
+    // 《个保法》房间照留存与「一键删除我的房间照」卡片
+    const privacyDescEl = el('div.tiny.muted', {
+      text: '您上传的客厅照片仅用于本展厅试摆，90 天自动物理销毁，亦可随时一键彻底清除。',
+      style: 'margin-top:2px;line-height:1.6;',
+    });
+    const delRoomsBtn = el('button.btn.btn--ghost', {
+      type: 'button',
+      id: 'ax-delete-my-rooms-btn',
+      text: '一键删除我的房间照',
+      style: 'min-height:44px;padding:8px 14px;flex:0 0 auto;color:#B83A2D;border-color:rgba(184,58,45,0.35);',
+    });
+    const refreshPrivacyStatus = async () => {
+      if (typeof api.getPrivacyStatus !== 'function') return;
+      try {
+        const st = await api.getPrivacyStatus();
+        const cnt = Number(st?.roomCount || 0);
+        const days = Number(st?.retentionDays || 90);
+        privacyDescEl.textContent = cnt > 0
+          ? `当前已存 ${cnt} 张私人客厅照（超 ${days} 天自动物理销毁，点击右侧立即彻底清除）。`
+          : `当前无存留私人客厅照（上传前需单独同意，超 ${days} 天自动物理销毁）。`;
+      } catch { /* ignore */ }
+    };
+    delRoomsBtn.addEventListener('click', async () => {
+      if (typeof api.deleteMyRooms !== 'function') return;
+      delRoomsBtn.disabled = true;
+      delRoomsBtn.textContent = '正在物理删除…';
+      try {
+        const res = await api.deleteMyRooms();
+        ctx.roomFile = null;
+        ctx.setState({ roomUrl: '', roomName: '' });
+        ctx.toast(`已彻底删除 ${Number(res?.deletedRooms || 0)} 条房间记录与 ${Number(res?.deletedFiles || 0)} 个原图文件`);
+        await refreshPrivacyStatus();
+        await refreshTenantRecords();
+      } catch (err) {
+        ctx.toast(ctx.humanError(err));
+      } finally {
+        delRoomsBtn.disabled = false;
+        delRoomsBtn.textContent = '一键删除我的房间照';
+      }
+    });
+    stack.appendChild(el('div.card', {}, [
+      el('div.card__body.row.row--between', { style: 'gap:12px;align-items:center;' }, [
+        el('div.grow', {}, [
+          el('div', { text: '隐私与客厅原图管理', style: 'font-size:15px;font-weight:400;' }),
+          privacyDescEl,
+        ]),
+        delRoomsBtn,
+      ]),
+    ]));
+    refreshPrivacyStatus();
+
     cleanups.push(ctx.on('lead:created', () => refreshTenantRecords()));
     cleanups.push(ctx.on('view:changed', (viewId) => {
-      if (viewId === 'view-me') refreshTenantRecords();
+      if (viewId === 'view-me') {
+        refreshTenantRecords();
+        refreshPrivacyStatus();
+      }
     }));
   }
 

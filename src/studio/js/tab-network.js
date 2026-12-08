@@ -274,17 +274,38 @@ export function createNetworkTab({ mountEl, getContext, onNetworkChanged }) {
               <h4 class="card-title">🤝 已对接的上游源头工厂（${upstreamLinks.length} 家）</h4>
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;flex-direction:column;gap:10px;">
             ${upstreamLinks.map((lk) => {
               const payer = lk.aiCostPayer || lk.ai_cost_payer || 'retailer';
+              const ratio = lk.defaultMarkupRatio ?? lk.default_markup_ratio ?? 1.85;
+              const rounding = lk.priceRounding || lk.price_rounding || 'end_99';
+              const pendingNew = Number(lk.pendingNewCount || 0);
+              const active = lk.status === 'active';
               return `
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 13px;border-radius:12px;background:var(--cream);flex-wrap:wrap;">
-                  <div>
-                    <strong>${escHtml(lk.factoryName || lk.factory_name || '合作源头工厂')}</strong>
-                    <span class="badge badge--neutral" style="margin-left:6px;">码 ${escHtml(lk.inviteCode || lk.invite_code || '-')}</span>
-                    ${payer === 'factory_subsidy' ? '<span class="badge badge--success" style="margin-left:4px;">🎁 厂家补贴 AI 试摆算力</span>' : ''}
+                <div class="listing-edit-card" data-upstream-link="${escHtml(lk.id)}" style="background:var(--cream);">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+                    <div>
+                      <strong>${escHtml(lk.factoryName || lk.factory_name || '合作源头工厂')}</strong>
+                      <span class="badge ${active ? 'badge--success' : 'badge--neutral'}" style="margin-left:6px;">${active ? '供货有效' : '已暂停'}</span>
+                      <span class="badge badge--neutral" style="margin-left:4px;">码 ${escHtml(lk.inviteCode || lk.invite_code || '-')}</span>
+                      ${payer === 'factory_subsidy' ? '<span class="badge badge--brand" style="margin-left:4px;">🎁 厂家补贴算力</span>' : ''}
+                    </div>
+                    <button type="button" class="btn btn--primary btn--sm" data-sync-link-new="${escHtml(lk.id)}" ${!active ? 'disabled' : ''}>
+                      ⚡ 一键同步上游厂新增爆款${pendingNew > 0 ? ` (+${pendingNew})` : ''}
+                    </button>
                   </div>
-                  <span style="font-size:13px;font-weight:700;color:var(--brand-ink);">默认加价 ${lk.defaultMarkupRatio ?? lk.default_markup_ratio ?? 1.85}×</span>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <label style="font-size:12.5px;color:var(--gray);">默认加价倍率：</label>
+                    <input type="number" step="0.05" min="1.05" max="10" value="${escHtml(ratio)}" data-link-ratio="${escHtml(lk.id)}" style="width:92px;min-height:36px;padding:0 8px;border-radius:8px;border:1px solid var(--stone);background:#FFF;font-weight:700;" />
+                    <select data-link-rounding="${escHtml(lk.id)}" style="min-height:36px;padding:0 8px;border-radius:8px;border:1px solid var(--stone);background:#FFF;font-size:12.5px;">
+                      <option value="end_99" ${rounding === 'end_99' ? 'selected' : ''}>尾数 99</option>
+                      <option value="round_100" ${rounding === 'round_100' ? 'selected' : ''}>整百取整</option>
+                      <option value="none" ${rounding === 'none' ? 'selected' : ''}>不取整</option>
+                    </select>
+                    <button type="button" class="btn btn--soft btn--sm" data-save-link-markup="${escHtml(lk.id)}" ${!active ? 'disabled' : ''}>
+                      保存默认倍率
+                    </button>
+                  </div>
                 </div>
               `;
             }).join('')}
@@ -501,6 +522,57 @@ export function createNetworkTab({ mountEl, getContext, onNetworkChanged }) {
           btn.textContent = '⚡ 一键认领上游厂库并换上自家品牌';
         }
       }
+    });
+
+    // 下游：一键同步上游厂新增爆款
+    mountEl.querySelectorAll('[data-sync-link-new]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const linkId = btn.dataset.syncLinkNew;
+        btn.disabled = true;
+        btn.textContent = '正在拉取上游新品…';
+        try {
+          const res = await StudioApi.syncSupplyLinkNew(linkId);
+          const cnt = Number(res?.syncedCount || 0);
+          showToast(
+            cnt > 0
+              ? `✅ 已一键同步 ${cnt} 款上游新增爆款并自动换算零售价！`
+              : '上游厂当前暂无新的未认领爆款，展厅已是最新！',
+            'success',
+            3600,
+          );
+          await refresh();
+          if (typeof onNetworkChanged === 'function') onNetworkChanged();
+        } catch (err) {
+          showToast(err.message || '同步上游新品失败', 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+
+    // 下游：修改默认加价倍率与取整策略
+    mountEl.querySelectorAll('[data-save-link-markup]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const linkId = btn.dataset.saveLinkMarkup;
+        const ratioVal = parseFloat(mountEl.querySelector(`[data-link-ratio="${CSS.escape(linkId)}"]`)?.value);
+        const roundingVal = mountEl.querySelector(`[data-link-rounding="${CSS.escape(linkId)}"]`)?.value || 'end_99';
+        if (!Number.isFinite(ratioVal) || ratioVal < 1.0) {
+          showToast('加价倍率不能小于 1.0', 'error');
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const res = await StudioApi.updateSupplyLink(linkId, {
+            defaultMarkupRatio: ratioVal,
+            priceRounding: roundingVal,
+          });
+          showToast(`已将默认加价倍率更新为 ${ratioVal}×（自动按新倍率计算 ${res.recomputedCount ?? 0} 款）`, 'success', 3400);
+          await refresh();
+          if (typeof onNetworkChanged === 'function') onNetworkChanged();
+        } catch (err) {
+          showToast(err.message || '修改加价倍率失败', 'error');
+          btn.disabled = false;
+        }
+      });
     });
 
     // 下游：单款换肤覆写保存

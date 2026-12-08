@@ -770,6 +770,17 @@ export function searchTenantCatalog(tenantId, options = {}) {
           specificHitCount += 2;
         }
 
+        // 完整子串直连加权：修复顾客在搜索框输入/粘贴超过 6 字的真实款名时因分词截断导致漏召回
+        if (cleanQueryText.length >= 2 && cleanQueryText.length <= 32) {
+          if (effectiveName.includes(cleanQueryText)) {
+            lexicalScore += 32;
+            specificHitCount += 2;
+          } else if (subtitle.includes(cleanQueryText) || bodyText.includes(cleanQueryText)) {
+            lexicalScore += 18;
+            specificHitCount += 1;
+          }
+        }
+
         for (const tk of tokens) {
           const isGeneric = GENERIC_CATEGORY_TOKENS.has(tk);
           if (effectiveName.includes(tk)) {

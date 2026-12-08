@@ -34,6 +34,8 @@ const state = {
   overview: null,
   tenants: [],
   ledger: [],
+  takedowns: [],
+  complianceSummary: { pendingCount: 0, activeBiometricConsents: 0, privacyConsentLogs: 0 },
   tenantFilters: {
     q: '',
     status: 'all',
@@ -727,11 +729,96 @@ function renderLedgerTable() {
   }).join('');
 }
 
+function renderTakedownsTable() {
+  const tbody = $('#takedowns-tbody');
+  const statsEl = $('#ops-compliance-stats');
+  const badgeEl = $('#nav-takedown-badge');
+  const tenantSelect = $('#tk-tenant-select');
+
+  if (tenantSelect && state.tenants.length > 0) {
+    const prev = tenantSelect.value;
+    tenantSelect.innerHTML = [
+      '<option value="">选择涉事租户…</option>',
+      ...state.tenants.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)} (${escapeHtml(t.slug)})</option>`),
+    ].join('');
+    if (prev) tenantSelect.value = prev;
+  }
+
+  const sum = state.complianceSummary || {};
+  const pendingCount = Number(sum.pendingCount || 0);
+  if (statsEl) {
+    statsEl.textContent = `待处置工单 ${pendingCount} · 生物授权 ${Number(sum.activeBiometricConsents || 0)} · 隐私同意 ${Number(sum.privacyConsentLogs || 0)}`;
+  }
+  if (badgeEl) {
+    badgeEl.textContent = String(pendingCount);
+    badgeEl.hidden = pendingCount <= 0;
+  }
+
+  if (!tbody) return;
+  if (!state.takedowns || state.takedowns.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">当前暂无外观专利或版权避风港投诉工单</td></tr>';
+    return;
+  }
+
+  const STATUS_META = {
+    received: { label: '待 24h 处置', cls: 'pill--danger' },
+    hidden: { label: '已全网下架', cls: 'pill--warn' },
+    counter_notified: { label: '已发反通知', cls: 'pill--info' },
+    resolved: { label: '已核验结案', cls: 'pill--success' },
+    restored: { label: '已恢复上架', cls: 'pill--neutral' },
+  };
+
+  tbody.innerHTML = state.takedowns.map((tk) => {
+    const st = STATUS_META[tk.status] || { label: tk.status, cls: 'pill--neutral' };
+    const slaText = (tk.status === 'received' || tk.status === 'counter_notified')
+      ? (tk.slaBreached ? `⚠️ 已超时 ${Math.abs(tk.slaRemainingHours)}h` : `剩余 ${tk.slaRemainingHours}h`)
+      : 'SLA 已闭环';
+    return `
+      <tr data-takedown-id="${escapeHtml(tk.id)}">
+        <td>
+          <div class="provider-cell">
+            <strong><code>${escapeHtml(tk.id)}</code></strong>
+            <span class="provider-cell__model">${formatDateTime(tk.createdAt)}</span>
+          </div>
+        </td>
+        <td>
+          <div class="tenant-cell">
+            <span class="tenant-cell__name">${escapeHtml(tk.tenantName || tk.tenantId)}</span>
+            <span class="plan-fee">${escapeHtml(tk.productName || tk.productId || '整店/未指定单品')}${tk.productStatus ? ` (${escapeHtml(tk.productStatus)})` : ''}</span>
+          </div>
+        </td>
+        <td>
+          <div class="provider-cell">
+            <strong>${escapeHtml(tk.complainantName)}</strong>
+            <span class="provider-cell__model">${escapeHtml(tk.patentNo || '未填专利号')}</span>
+          </div>
+        </td>
+        <td style="max-width:260px;font-size:12.5px;line-height:1.45;">${escapeHtml(tk.evidenceSummary || '--')}</td>
+        <td>
+          <div class="provider-cell">
+            <span class="pill ${st.cls}">${escapeHtml(st.label)}</span>
+            <span class="provider-cell__model">${escapeHtml(slaText)}</span>
+          </div>
+        </td>
+        <td class="col-actions">
+          <div class="action-group" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+            ${tk.status !== 'hidden' ? `<button type="button" class="btn btn--danger-soft btn--xs" data-tk-action="hide_product" data-tk-id="${escapeHtml(tk.id)}">24h 下架商品</button>` : ''}
+            ${tk.status === 'hidden' ? `<button type="button" class="btn btn--outline btn--xs" data-tk-action="restore_product" data-tk-id="${escapeHtml(tk.id)}">恢复上架</button>` : ''}
+            ${tk.status !== 'resolved' ? `<button type="button" class="btn btn--soft btn--xs" data-tk-action="resolve" data-tk-id="${escapeHtml(tk.id)}">标记结案</button>` : ''}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
 function applyViewMode() {
   const mode = state.activeView;
   $('#sec-overview').hidden = false;
-  $('#sec-tenants').hidden = mode === 'ledger';
-  $('#sec-ledger').hidden = mode === 'tenants';
+  $('#sec-tenants').hidden = mode !== 'all' && mode !== 'tenants';
+  $('#sec-ledger').hidden = mode !== 'all' && mode !== 'ledger';
+  const compSec = $('#sec-compliance');
+  if (compSec) compSec.hidden = mode !== 'all' && mode !== 'compliance';
 
   $$('.nav-item[data-view]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === mode);
@@ -747,10 +834,11 @@ async function loadAllOpsData({ silent = false } = {}) {
 
   try {
     const limit = state.ledgerFilters.limit || 50;
-    const [overviewRaw, tenantsRaw, ledgerRaw] = await Promise.all([
+    const [overviewRaw, tenantsRaw, ledgerRaw, takedownsRaw] = await Promise.all([
       opsFetch('/api/ops/overview'),
       opsFetch('/api/ops/tenants'),
       opsFetch(`/api/ops/ledger?limit=${encodeURIComponent(limit)}`),
+      opsFetch('/api/ops/takedowns').catch(() => ({ tickets: [], summary: {} })),
     ]);
 
     const rawTenantList = Array.isArray(tenantsRaw)
@@ -764,6 +852,9 @@ async function loadAllOpsData({ silent = false } = {}) {
       : (ledgerRaw.ledger || ledgerRaw.entries || ledgerRaw.items || ledgerRaw.data || []);
     state.ledger = rawLedgerList.map((row) => normalizeLedgerItem(row, tenantById)).filter(Boolean);
 
+    state.takedowns = Array.isArray(takedownsRaw?.tickets) ? takedownsRaw.tickets : [];
+    state.complianceSummary = takedownsRaw?.summary || { pendingCount: 0, activeBiometricConsents: 0, privacyConsentLogs: 0 };
+
     state.overview = normalizeOverview(overviewRaw, state.tenants, state.ledger);
 
     renderAdminIdentity();
@@ -771,6 +862,7 @@ async function loadAllOpsData({ silent = false } = {}) {
     renderTenantsTable();
     syncLedgerTenantDropdown();
     renderLedgerTable();
+    renderTakedownsTable();
 
     $('#ops-sync-time').textContent = `最近同步：${formatDateTime(new Date().toISOString())}`;
     if (!silent) showToast('全平台实时经营与账本数据已刷新', 'success');
@@ -1067,6 +1159,79 @@ function bindEvents() {
   });
 
   $('#ledger-export-csv')?.addEventListener('click', exportLedgerCsv);
+
+  // 外观专利避风港工单录入与 24h 处置
+  $('#ops-create-takedown-form')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const tenantId = ($('#tk-tenant-select')?.value || '').trim();
+    const productId = ($('#tk-product-id')?.value || '').trim();
+    const complainantName = ($('#tk-complainant')?.value || '').trim();
+    const patentNo = ($('#tk-patent-no')?.value || '').trim();
+    const evidenceSummary = ($('#tk-evidence')?.value || '').trim();
+    if (!tenantId || !complainantName || !evidenceSummary) {
+      showToast('请选择涉事租户并填写权利人与证据摘要', 'error');
+      return;
+    }
+    const submitBtn = $('#tk-create-submit');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await opsFetch('/api/ops/takedowns', {
+        method: 'POST',
+        body: JSON.stringify({ tenantId, productId, complainantName, patentNo, evidenceSummary }),
+      });
+      if ($('#tk-product-id')) $('#tk-product-id').value = '';
+      if ($('#tk-complainant')) $('#tk-complainant').value = '';
+      if ($('#tk-patent-no')) $('#tk-patent-no').value = '';
+      if ($('#tk-evidence')) $('#tk-evidence').value = '';
+      showToast('已录入外观专利避风港工单，进入 24h SLA 处置队列', 'success');
+      await loadAllOpsData({ silent: true });
+    } catch (err) {
+      showToast(err.message || '录入侵权工单失败', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  $('#takedowns-tbody')?.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-tk-action][data-tk-id]');
+    if (!btn) return;
+    const id = btn.dataset.tkId;
+    const action = btn.dataset.tkAction;
+    btn.disabled = true;
+    try {
+      await opsFetch(`/api/ops/takedowns/${encodeURIComponent(id)}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      const msgMap = {
+        hide_product: '已执行 24h 避风港极速下架，涉事商品已在全网展厅隐藏',
+        restore_product: '已恢复涉事商品在售状态',
+        resolve: '工单已标记核验结案',
+      };
+      showToast(msgMap[action] || '工单状态已更新', 'success');
+      await loadAllOpsData({ silent: true });
+    } catch (err) {
+      showToast(err.message || '处置侵权工单失败', 'error');
+      btn.disabled = false;
+    }
+  });
+
+  $('#ops-run-retention-btn')?.addEventListener('click', async () => {
+    const btn = $('#ops-run-retention-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await opsFetch('/api/ops/compliance/retention-cleanup', {
+        method: 'POST',
+        body: JSON.stringify({ dryRun: false }),
+      });
+      const d = res?.data || res || {};
+      showToast(`🧹 90 天清理完成：扫描 ${d.scanned || 0} 条，删除 ${d.deletedRows || 0} 条记录 / ${d.deletedFiles || 0} 个原图`, 'success');
+    } catch (err) {
+      showToast(err.message || '执行房间照清理失败', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   // 确认弹窗事件
   $('#ops-modal-cancel')?.addEventListener('click', () => closeConfirmModal(false));

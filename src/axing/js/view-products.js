@@ -14,11 +14,20 @@ export async function mount(root, ctx) {
   const { icon, el, skeleton, productCard, parsePrice, priceText, makeWatermarkOverlay } = ctx.ui;
   const api = resolveApi(ctx);
 
+  const PAGE_SIZE = 24;
   let all = [];
+  let totalCount = 0;
+  let categoryCounts = null;
+  let hasMore = false;
+  let nextOffset = 0;
+  let loadingMore = false;
+  let kwDebounceTimer = null;
+  let fetchSeq = 0;
   let openId = ctx.state.inspectProductId || null;
   let cat = 'all';
   let maxPrice = null;
   let activePasscode = '';
+  const selectedSkuByProduct = new Map();
 
   const bumpTouch = (node) => node.querySelectorAll('button').forEach((b) => {
     b.style.minHeight = '44px';
@@ -67,10 +76,18 @@ export async function mount(root, ctx) {
   const loadingBox = el('div.p-grid');
   for (let i = 0; i < 6; i += 1) loadingBox.appendChild(skeletonCard());
   const emptyBox = el('div.empty', { text: '没有符合条件的家具，换个条件试试。', hidden: true });
+  const loadMoreWrap = el('div', { style: 'margin-top:16px;text-align:center;', hidden: true });
+  const loadMoreBtn = el('button.btn.btn--ghost.btn--block', {
+    type: 'button',
+    style: 'min-height:46px;',
+    text: '加载更多商品',
+  });
+  loadMoreWrap.appendChild(loadMoreBtn);
 
   root.appendChild(statusLine);
   root.appendChild(loadingBox);
   root.appendChild(grid);
+  root.appendChild(loadMoreWrap);
   root.appendChild(emptyBox);
 
   // 选中商品后浮出的大入口
@@ -203,6 +220,8 @@ export async function mount(root, ctx) {
 
   // ---------- 筛选逻辑 ----------
   function visible() {
+    // 多租户模式下检索与筛选由服务端精确分页完成，直接展示已加载分页结果
+    if (ctx.isMultiTenant) return all;
     const kw = (kwInput.value || '').trim().toLowerCase();
     return all.filter((p) => {
       const pCat = p.category || p.categoryId;
@@ -219,17 +238,31 @@ export async function mount(root, ctx) {
   }
 
   function buildCats() {
-    const present = CAT_ORDER.filter((c) => all.some((p) => (p.category || p.categoryId) === c));
+    let present;
+    let allCount;
+    if (ctx.isMultiTenant && categoryCounts && typeof categoryCounts === 'object') {
+      present = CAT_ORDER.filter((c) => Number(categoryCounts[c]) > 0);
+      allCount = Number(categoryCounts.all) || totalCount || all.length;
+    } else {
+      present = CAT_ORDER.filter((c) => all.some((p) => (p.category || p.categoryId) === c));
+      allCount = all.length;
+    }
     catRow.replaceChildren(...[
-      { id: 'all', name: `全部 ${all.length}` },
-      ...present.map((c) => ({ id: c, name: CAT_LABEL[c] || c })),
+      { id: 'all', name: `全部 ${allCount}` },
+      ...present.map((c) => ({
+        id: c,
+        name: (ctx.isMultiTenant && categoryCounts && categoryCounts[c])
+          ? `${CAT_LABEL[c] || c} ${categoryCounts[c]}`
+          : (CAT_LABEL[c] || c),
+      })),
     ].map((c) => {
       const b = el('button.chip', { type: 'button', text: c.name });
       b.style.minHeight = '40px';
       b.addEventListener('click', () => {
         cat = c.id;
         paintCats();
-        render();
+        if (ctx.isMultiTenant) reloadProducts({ reset: true });
+        else render();
       });
       b.dataset.cat = c.id;
       return b;
@@ -293,13 +326,46 @@ export async function mount(root, ctx) {
     if (p.subtitle) body.appendChild(el('p.tiny.muted', { text: p.subtitle, style: 'margin:0 0 10px;' }));
 
     const pCat = p.category || p.categoryId;
+    const skus = Array.isArray(p.skus) ? p.skus : [];
+    const activeSku = skus.find((s) => s.id === selectedSkuByProduct.get(p.id)) || skus[0] || null;
+    const effectivePriceText = p.priceLocked
+      ? '留资解锁直享价'
+      : priceText((activeSku && activeSku.displayPriceText) || p.price || p.displayPriceText);
+    const effectiveSizeText = (activeSku && activeSku.lengthMm)
+      ? `${(activeSku.lengthMm / 1000).toFixed(2).replace(/\.?0+$/, '')}m${activeSku.widthMm ? ` × ${(activeSku.widthMm / 1000).toFixed(2).replace(/\.?0+$/, '')}m` : ''}`
+      : (p.size || p.sizeText || '到店量尺');
+
     body.appendChild(el('div', {}, [
       specRow('品类', CAT_LABEL[pCat] || pCat || '家具'),
       specRow('材质 / 面料', p.material || (p.materialTags && p.materialTags.join(' · ')) || p.subtitle || '到店看实物更准'),
-      specRow('尺寸', p.size || p.sizeText || '到店量尺'),
+      specRow('尺寸', effectiveSizeText),
       specRow('库存', p.stock === 'on_sale' ? '在售/可定制' : (p.stock || '现货')),
-      specRow('价格', p.priceLocked ? '留资解锁直享价' : priceText(p.price || p.displayPriceText)),
+      specRow('价格', effectivePriceText),
     ]));
+
+    // 多 SKU 规格矩阵选择器（如 2.8m / 3.2m / 3.6m 不同价与尺寸）
+    if (skus.length > 0 && !p.showroomLocked) {
+      body.appendChild(el('p.tiny.muted', { text: '可选规格 / 尺寸矩阵', style: 'margin:12px 0 6px;letter-spacing:.12em;' }));
+      const skuRow = el('div.chip-row', { style: 'margin-bottom:6px;' });
+      skus.forEach((sku) => {
+        const isSel = activeSku && activeSku.id === sku.id;
+        const label = p.priceLocked
+          ? (sku.specLabel || sku.skuCode)
+          : `${sku.specLabel || sku.skuCode}${sku.displayPriceText ? ` · ${sku.displayPriceText}` : ''}`;
+        const chip = el('button.chip' + (isSel ? '.active' : ''), {
+          type: 'button',
+          text: label,
+          style: 'min-height:40px;',
+          onclick: () => {
+            selectedSkuByProduct.set(p.id, sku.id);
+            render();
+          },
+        });
+        chip.dataset.skuId = sku.id;
+        skuRow.appendChild(chip);
+      });
+      body.appendChild(skuRow);
+    }
 
     if (p.priceLocked && !p.showroomLocked) {
       body.appendChild(el('button.btn.btn--apricot.btn--block', {
@@ -375,9 +441,10 @@ export async function mount(root, ctx) {
             ctx.pickProduct(p);
             ctx.chat.openConversionCard('spec_confirm_sheet', {
               productId: p.id,
-              productName: p.name,
-              productPrice: p.price || p.displayPriceText,
-              basePriceFen: p.retailPriceFen || undefined,
+              skuId: activeSku ? activeSku.id : undefined,
+              productName: activeSku ? `${p.name}（${activeSku.specLabel}）` : p.name,
+              productPrice: effectivePriceText,
+              basePriceFen: (activeSku && activeSku.retailPriceFen) || p.retailPriceFen || undefined,
             });
           },
         }, [icon('sliders'), '选配算价']),
@@ -391,9 +458,26 @@ export async function mount(root, ctx) {
 
   function render() {
     const list = visible();
-    statusLine.textContent = list.length ? `找到 ${list.length} 件，点「选它」就能试摆` : '';
+    const displayTotal = ctx.isMultiTenant ? Math.max(totalCount, list.length) : list.length;
+    statusLine.textContent = list.length
+      ? (ctx.isMultiTenant && displayTotal > list.length
+        ? `共找到 ${displayTotal} 件（已加载 ${list.length} 件），点「选它」就能试摆`
+        : `找到 ${displayTotal} 件，点「选它」就能试摆`)
+      : '';
     emptyBox.hidden = list.length > 0;
-    emptyBox.textContent = all.length ? '没有符合条件的家具，换个条件试试。' : '商品还没读出来，稍等一下再试。';
+    emptyBox.textContent = (all.length || kwInput.value.trim() || cat !== 'all')
+      ? '没有符合条件的家具，换个条件试试。'
+      : '商品还没读出来，稍等一下再试。';
+
+    if (ctx.isMultiTenant && hasMore) {
+      loadMoreWrap.hidden = false;
+      loadMoreBtn.disabled = loadingMore;
+      loadMoreBtn.textContent = loadingMore
+        ? '正在加载更多商品…'
+        : `加载更多商品（已显示 ${list.length} / 共 ${displayTotal} 件）`;
+    } else {
+      loadMoreWrap.hidden = true;
+    }
 
     const wm = (ctx.brand && ctx.brand.watermark) || null;
     const cards = new Map();
@@ -457,30 +541,71 @@ export async function mount(root, ctx) {
     );
   }
 
-  async function reloadProducts() {
+  async function reloadProducts({ reset = true, initPriceSlider = false } = {}) {
+    const mySeq = ++fetchSeq;
+    const isAppend = !reset && ctx.isMultiTenant;
+    if (isAppend) {
+      loadingMore = true;
+      render();
+    }
+
     try {
       const params = {};
       if (activePasscode) params.passcode = activePasscode;
+      if (ctx.isMultiTenant) {
+        const kw = (kwInput.value || '').trim();
+        if (kw) params.q = kw;
+        if (cat && cat !== 'all') params.category = cat;
+        if (maxPrice != null) params.maxPrice = maxPrice;
+        params.limit = PAGE_SIZE;
+        params.offset = isAppend ? nextOffset : 0;
+      }
       const data = await api.products(params);
-      all = ((data && data.products) || []).filter((p) => {
+      if (mySeq !== fetchSeq) return;
+
+      const batch = ((data && data.products) || []).filter((p) => {
         const st = p.status || '在售';
         return st !== '下架' && st !== 'off_shelf' && st !== 'draft';
       });
+
+      if (isAppend) {
+        const seen = new Set(all.map((x) => x.id));
+        batch.forEach((p) => { if (!seen.has(p.id)) all.push(p); });
+      } else {
+        all = batch;
+      }
+
+      if (ctx.isMultiTenant) {
+        totalCount = Number(data?.total ?? all.length);
+        if (data && data.categoryCounts) categoryCounts = data.categoryCounts;
+        hasMore = Boolean(data?.hasMore) || (all.length < totalCount && batch.length > 0);
+        nextOffset = data?.nextOffset != null ? Number(data.nextOffset) : all.length;
+      } else {
+        totalCount = all.length;
+        hasMore = false;
+        nextOffset = all.length;
+      }
     } catch (err) {
-      all = [];
+      if (mySeq !== fetchSeq) return;
+      if (!isAppend) all = [];
+      hasMore = false;
       ctx.toast(ctx.humanError(err));
+    } finally {
+      loadingMore = false;
     }
 
-    const prices = all.map((p) => parsePrice(p.price || p.displayPriceText)).filter((n) => n != null);
-    if (prices.length) {
-      maxPrice = null;
-      const top = Math.ceil(Math.max(...prices) / 1000) * 1000;
-      priceRange.setAttribute('max', String(top));
-      priceRange.value = String(top);
-      priceRange.setAttribute('step', String(top > 6000 ? 1000 : 500));
-      priceRange.closest('.field').hidden = false;
-    } else {
-      priceRange.closest('.field').hidden = true;
+    if (initPriceSlider || !ctx.isMultiTenant) {
+      const prices = all.map((p) => parsePrice(p.price || p.displayPriceText)).filter((n) => n != null);
+      if (prices.length) {
+        if (!ctx.isMultiTenant) maxPrice = null;
+        const top = Math.max(10000, Math.ceil(Math.max(...prices) / 1000) * 1000);
+        priceRange.setAttribute('max', String(top));
+        if (maxPrice == null) priceRange.value = String(top);
+        priceRange.setAttribute('step', String(top > 6000 ? 1000 : 500));
+        priceRange.closest('.field').hidden = false;
+      } else if (!ctx.isMultiTenant) {
+        priceRange.closest('.field').hidden = true;
+      }
     }
     paintPrice();
     renderPasscodeBar();
@@ -490,13 +615,33 @@ export async function mount(root, ctx) {
   }
 
   // ---------- 事件 ----------
-  kwInput.addEventListener('input', render);
-  kwInput.addEventListener('search', render);
+  loadMoreBtn.addEventListener('click', () => {
+    if (!loadingMore && hasMore) reloadProducts({ reset: false });
+  });
+
+  const onKeywordChanged = () => {
+    if (!ctx.isMultiTenant) {
+      render();
+      return;
+    }
+    if (kwDebounceTimer) clearTimeout(kwDebounceTimer);
+    kwDebounceTimer = setTimeout(() => {
+      reloadProducts({ reset: true });
+    }, 240);
+  };
+  kwInput.addEventListener('input', onKeywordChanged);
+  kwInput.addEventListener('search', () => {
+    if (ctx.isMultiTenant) reloadProducts({ reset: true });
+    else render();
+  });
   priceRange.addEventListener('input', () => {
     const v = Number(priceRange.value);
     maxPrice = v >= Number(priceRange.max) ? null : v;
     paintPrice();
-    render();
+    if (!ctx.isMultiTenant) render();
+  });
+  priceRange.addEventListener('change', () => {
+    if (ctx.isMultiTenant) reloadProducts({ reset: true });
   });
   const offSelected = ctx.on('product:selected', updateActionBar);
   const offState = ctx.on('state:changed', (s) => {
@@ -512,7 +657,7 @@ export async function mount(root, ctx) {
     render();
   });
 
-  await reloadProducts();
+  await reloadProducts({ reset: true, initPriceSlider: true });
   loadingBox.remove();
   if (ctx.state.inspectProductId) {
     openId = ctx.state.inspectProductId;
@@ -520,5 +665,10 @@ export async function mount(root, ctx) {
     render();
   }
 
-  return () => { offSelected(); offState(); offBrand(); };
+  return () => {
+    if (kwDebounceTimer) clearTimeout(kwDebounceTimer);
+    offSelected();
+    offState();
+    offBrand();
+  };
 }

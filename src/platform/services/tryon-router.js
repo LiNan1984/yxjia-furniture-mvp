@@ -384,7 +384,7 @@ async function callArkSeedream({ roomBuffer, productBuffer, prompt }) {
   const apiKey = process.env.ARK_API_KEY;
   if (!apiKey) return null;
 
-  const model = process.env.ARK_IMAGE_MODEL || 'doubao-seedream-4-0-250828';
+  const model = process.env.ARK_IMAGE_MODEL || 'doubao-seedream-5-0-flash-260915';
   const baseUrl = (process.env.ARK_BASE_URL || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/+$/, '');
 
   const roomDataUri = `data:image/jpeg;base64,${roomBuffer.toString('base64')}`;
@@ -409,7 +409,10 @@ async function callArkSeedream({ roomBuffer, productBuffer, prompt }) {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
-    throw new Error(`Ark HTTP ${resp.status}: ${errText.slice(0, 180)}`);
+    const hint = /ModelNotOpen|ClosedEndpoint/i.test(errText)
+      ? `（请在火山方舟控制台开通模型 ${model} 并检查 ARK_IMAGE_MODEL）`
+      : '';
+    throw new Error(`Ark HTTP ${resp.status}${hint}: ${errText.slice(0, 180)}`);
   }
 
   const json = await resp.json();
@@ -1220,4 +1223,304 @@ export function listTenantTryonJobs(tenantId, { limit = 20, offset = 0, userId =
   `).all(...params, safeLimit, safeOffset);
 
   return rows.map(formatTryonRow);
+}
+
+const RESHOOT_STYLE_MAP = {
+  warm_minimal: {
+    label: '暖调奶油影棚',
+    bgTop: '#F7F3EC',
+    bgBottom: '#E8DFD3',
+    floorColor: '#DDD2C4',
+    prompt: '将图中家具主体完整保留，彻底去除原有杂乱车间/展厅背景与杂物，放入高端杂志风暖调奶油极简影棚中，柔和自然漫反射光线，干净浅米灰墙面与温润木地板，保持家具造型、面料肌理、车线与色彩 100% 忠实还原。',
+  },
+  pure_white: {
+    label: '纯净白底棚拍',
+    bgTop: '#FDFDFD',
+    bgBottom: '#F2F1EE',
+    floorColor: '#E9E7E2',
+    prompt: '将图中家具主体精细抠出并完全保留原有造型、材质纹理与色泽，去除背景一切杂物，置入专业家具电商纯白无缝影棚中，顶部柔和漫射光搭配真实细腻的落地自然阴影。',
+  },
+  luxury_gallery: {
+    label: '意式高定艺术馆',
+    bgTop: '#EFECE6',
+    bgBottom: '#DDD7CE',
+    floorColor: '#CFC7BC',
+    prompt: '将图中家具主体原样保留，清除杂乱背景，放入意式高定艺术画廊感展厅中，微水泥质感墙面与柔光漫射大片光影，突出面料与木作工艺细节，电影级静物棚拍构图。',
+  },
+};
+
+async function callArkStudioReshoot({ productBuffer, prompt }) {
+  const apiKey = process.env.ARK_API_KEY;
+  const model = process.env.ARK_IMAGE_MODEL;
+  if (!apiKey || !model) return null;
+  const baseUrl = (process.env.ARK_BASE_URL || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/+$/, '');
+  const dataUri = `data:image/jpeg;base64,${productBuffer.toString('base64')}`;
+
+  const resp = await fetch(`${baseUrl}/images/generations`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      prompt,
+      image: [dataUri],
+      size: '2K',
+      response_format: 'b64_json',
+      watermark: false,
+    }),
+    signal: AbortSignal.timeout(30000),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Ark Reshoot HTTP ${resp.status}: ${errText.slice(0, 160)}`);
+  }
+  const json = await resp.json();
+  const item = json?.data?.[0];
+  if (item?.b64_json) {
+    return {
+      buffer: Buffer.from(item.b64_json, 'base64'),
+      provider: 'ark_seedream',
+      modelId: model,
+      costMicroCny: 800,
+    };
+  }
+  if (item?.url) {
+    const imgResp = await fetch(item.url, { signal: AbortSignal.timeout(15000) });
+    if (imgResp.ok) {
+      return {
+        buffer: Buffer.from(await imgResp.arrayBuffer()),
+        provider: 'ark_seedream',
+        modelId: model,
+        costMicroCny: 800,
+      };
+    }
+  }
+  throw new Error('Ark Reshoot 返回缺少图像数据');
+}
+
+async function callDashScopeStudioReshoot({ productBuffer, prompt }) {
+  const apiKey = process.env.DASHSCOPE_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.DASHSCOPE_IMAGE_MODEL || 'qwen-image-edit-plus';
+  const endpoint = process.env.DASHSCOPE_IMAGE_URL || 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
+  const dataUri = `data:image/jpeg;base64,${productBuffer.toString('base64')}`;
+
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      input: {
+        messages: [
+          {
+            role: 'user',
+            content: [{ image: dataUri }, { text: prompt }],
+          },
+        ],
+      },
+      parameters: { watermark: false },
+    }),
+    signal: AbortSignal.timeout(30000),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`DashScope Reshoot HTTP ${resp.status}: ${errText.slice(0, 160)}`);
+  }
+  const json = await resp.json();
+  const content = json?.output?.choices?.[0]?.message?.content || [];
+  const imgItem = content.find((c) => c?.image);
+  if (imgItem?.image) {
+    if (imgItem.image.startsWith('data:image/')) {
+      return {
+        buffer: Buffer.from(imgItem.image.split(',')[1], 'base64'),
+        provider: 'dashscope_bailian',
+        modelId: model,
+        costMicroCny: 2000,
+      };
+    }
+    const imgResp = await fetch(imgItem.image, { signal: AbortSignal.timeout(15000) });
+    if (imgResp.ok) {
+      return {
+        buffer: Buffer.from(await imgResp.arrayBuffer()),
+        provider: 'dashscope_bailian',
+        modelId: model,
+        costMicroCny: 2000,
+      };
+    }
+  }
+  throw new Error('DashScope Reshoot 返回缺少图像');
+}
+
+async function buildStudioEnhancedFallback({ productBuffer, styleSpec, productName }) {
+  const sharp = await getSharp();
+  if (!sharp) return productBuffer;
+
+  const canvasW = 1200;
+  const canvasH = 900;
+  const frameW = 1020;
+  const frameH = 720;
+  const padX = Math.round((canvasW - frameW) / 2);
+  const padY = 66;
+
+  // 对实拍商品图做自动色阶/亮度柔和提亮与去暗影锐化
+  const enhanced = await sharp(productBuffer)
+    .rotate()
+    .resize(frameW, frameH, { fit: 'cover', position: 'attention' })
+    .modulate({ brightness: 1.07, saturation: 1.05 })
+    .sharpen({ sigma: 0.9 })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+
+  const safeTitle = String(productName || '精选家具').replace(/[<>&'"]/g, '').slice(0, 20);
+  const safeStyle = String(styleSpec?.label || '纯净影棚').replace(/[<>&'"]/g, '');
+
+  const backdropSvg = Buffer.from(`
+    <svg xmlns="http://www.w3.org/2000/svg" width="${canvasW}" height="${canvasH}">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${styleSpec.bgTop}"/>
+          <stop offset="72%" stop-color="${styleSpec.bgBottom}"/>
+          <stop offset="100%" stop-color="${styleSpec.floorColor}"/>
+        </linearGradient>
+        <radialGradient id="glow" cx="50%" cy="28%" r="60%">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="${canvasW}" height="${canvasH}" fill="url(#bg)"/>
+      <rect width="${canvasW}" height="${canvasH}" fill="url(#glow)"/>
+      <rect x="${padX - 10}" y="${padY - 10}" width="${frameW + 20}" height="${frameH + 20}" rx="22" fill="#FFFFFF" fill-opacity="0.92"/>
+      <text x="${canvasW / 2}" y="${canvasH - 46}" text-anchor="middle" font-family="'PingFang SC','Microsoft YaHei',sans-serif" font-size="22" fill="#3A2F27" font-weight="600">${safeTitle} · ${safeStyle}（影棚光影增强版）</text>
+    </svg>
+  `, 'utf8');
+
+  return sharp(backdropSvg)
+    .composite([{ input: enhanced, top: padY, left: padX }])
+    .jpeg({ quality: 91 })
+    .toBuffer();
+}
+
+/**
+ * 「AI 棚拍重生」核心能力：
+ * 将手机在车间/杂乱展厅拍的商品原图，经国内合规生图引擎重绘为纯净影棚主图（严禁任何海外图床）。
+ * 未开通真生图引擎时，诚实执行「影棚柔光画布增强」并明确返回 resultGrade='studio_enhanced_fallback'（不扣生图成本）。
+ */
+export async function generateStudioReshootImage({
+  tenantId,
+  productBuffer,
+  productUrl = '',
+  productName = '',
+  sceneStyle = 'warm_minimal',
+  uploadsDir = '',
+} = {}) {
+  if (!isSafeTenantSegment(tenantId)) {
+    throw new Error('无效的租户标识');
+  }
+  const effectiveUploadsDir = uploadsDir ? path.resolve(uploadsDir) : path.resolve(ROOT_DIR, 'uploads');
+  const styleKey = RESHOOT_STYLE_MAP[sceneStyle] ? sceneStyle : 'warm_minimal';
+  const styleSpec = RESHOOT_STYLE_MAP[styleKey];
+  const srcBuffer = await loadImageBuffer(productBuffer, productUrl, '/images/sofa-1.jpg', {
+    tenantId,
+    uploadsDir: effectiveUploadsDir,
+  });
+
+  const t0 = Date.now();
+  let outputBuffer = null;
+  let provider = 'studio_local_enhance';
+  let modelId = 'sharp-studio-enhance-v1';
+  let resultGrade = 'studio_enhanced_fallback';
+  let costMicroCny = 0;
+  let fallbackReason = '';
+
+  const prompt = `${styleSpec.prompt} 商品名称参考：${productName || '精品家具'}。`;
+
+  if (hasRealTryonProviderConfigured()) {
+    const runners = [
+      () => callArkStudioReshoot({ productBuffer: srcBuffer, prompt }),
+      () => callDashScopeStudioReshoot({ productBuffer: srcBuffer, prompt }),
+    ];
+    for (const run of runners) {
+      try {
+        const res = await run();
+        if (res && res.buffer && res.buffer.length > 0) {
+          outputBuffer = res.buffer;
+          provider = res.provider;
+          modelId = res.modelId;
+          costMicroCny = res.costMicroCny || 800;
+          resultGrade = 'ai_reshoot';
+          break;
+        }
+      } catch (err) {
+        fallbackReason = err?.message || '上游生图暂不可用';
+      }
+    }
+  } else {
+    fallbackReason = '尚未配置境内 AI 生图模型（ARK_IMAGE_MODEL 或 DASHSCOPE_API_KEY），已启用影棚柔光增强版';
+  }
+
+  if (!outputBuffer) {
+    outputBuffer = await buildStudioEnhancedFallback({
+      productBuffer: srcBuffer,
+      styleSpec,
+      productName,
+    });
+  }
+
+  // 若是真 AI 重绘，强制加注 GB 45438-2025 合规标识
+  const reshootId = newId('reshoot');
+  if (resultGrade === 'ai_reshoot') {
+    const compliant = await applyGb45438Compliance(outputBuffer, {
+      jobId: reshootId,
+      tenantId,
+      provider,
+      modelId,
+      visibleBadgeText: 'AI 棚拍生成 · 仅供参考',
+    });
+    if (compliant?.buffer) outputBuffer = compliant.buffer;
+  }
+
+  const targetDir = path.join(effectiveUploadsDir, 'tenants', tenantId, 'products');
+  fs.mkdirSync(targetDir, { recursive: true });
+  const filename = `${reshootId}.jpg`;
+  const absPath = path.join(targetDir, filename);
+  fs.writeFileSync(absPath, outputBuffer);
+
+  const imageUrl = `/uploads/tenants/${tenantId}/products/${filename}`;
+  const latencyMs = Date.now() - t0;
+
+  // 若发生真实上游调用则写入成本账本
+  if (resultGrade === 'ai_reshoot') {
+    try {
+      const db = getDb();
+      db.prepare(`
+        INSERT INTO usage_ledger (
+          tenant_id, event_type, ref_id, provider, model_id,
+          units, unit_type, upstream_cost_micro, billed_quota_delta, created_at
+        ) VALUES (?, 'studio_reshoot', ?, ?, ?, 1, 'image', ?, 0, ?)
+      `).run(tenantId, reshootId, provider, modelId, costMicroCny, new Date().toISOString());
+    } catch {
+      // ignore ledger errors in isolated unit runs
+    }
+  }
+
+  return {
+    reshootId,
+    imageUrl,
+    sceneStyle: styleKey,
+    sceneLabel: styleSpec.label,
+    resultGrade,
+    provider,
+    modelId,
+    costMicroCny,
+    latencyMs,
+    fallbackReason,
+    bytes: outputBuffer.length,
+  };
 }

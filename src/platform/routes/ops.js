@@ -23,6 +23,9 @@ import {
   buildSessionCookie,
   clearSessionCookie,
 } from '../services/auth.js';
+import { cleanupExpiredRooms } from '../services/retention-cleanup.js';
+import { checkPostgresReadiness } from '../db/postgres-adapter.js';
+import { getLlmStatus } from '../services/llm-client.js';
 
 export const PLAN_CATALOG = {
   trial: {
@@ -551,6 +554,192 @@ export function createOpsRouter() {
     return ok(res, {
       ledger: rows.map(formatLedgerRow),
       total: rows.length,
+    });
+  }));
+
+  // ---------- 6. 外观专利避风港 24h 下架处理台（ip_takedown_tickets） ----------
+  function formatTakedownRow(r) {
+    const createdMs = Date.parse(r.created_at) || Date.now();
+    const deadlineMs = createdMs + 24 * 3600 * 1000;
+    const remainHours = Number(((deadlineMs - Date.now()) / 3600000).toFixed(1));
+    const isOpen = r.status === 'received' || r.status === 'counter_notified';
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      tenantName: r.tenant_name || '',
+      tenantSlug: r.tenant_slug || '',
+      productId: r.product_id || null,
+      productName: r.product_name || '',
+      productStatus: r.product_status || '',
+      complainantName: r.complainant_name,
+      patentNo: r.patent_no || '',
+      evidenceSummary: r.evidence_summary || '',
+      status: r.status,
+      slaDeadlineAt: new Date(deadlineMs).toISOString(),
+      slaRemainingHours: remainHours,
+      slaBreached: isOpen && remainHours < 0,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  router.get('/takedowns', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const statusFilter = String(req.query.status || '').trim();
+    const validStatuses = new Set(['received', 'hidden', 'counter_notified', 'resolved', 'restored']);
+
+    const where = [];
+    const params = [];
+    if (validStatuses.has(statusFilter)) {
+      where.push('tk.status = ?');
+      params.push(statusFilter);
+    }
+
+    const rows = db.prepare(`
+      SELECT tk.*, t.name AS tenant_name, t.slug AS tenant_slug,
+             p.name AS product_name, p.status AS product_status
+      FROM ip_takedown_tickets tk
+      LEFT JOIN tenants t ON t.id = tk.tenant_id
+      LEFT JOIN products p ON p.id = tk.product_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY CASE tk.status WHEN 'received' THEN 0 WHEN 'counter_notified' THEN 1 ELSE 2 END, tk.created_at DESC
+      LIMIT 100
+    `).all(...params);
+
+    const pendingCountRow = db.prepare("SELECT COUNT(*) AS cnt FROM ip_takedown_tickets WHERE status IN ('received', 'counter_notified')").get();
+    const bioCountRow = db.prepare("SELECT COUNT(*) AS cnt FROM biometric_consents WHERE status = 'active'").get();
+    const privCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM privacy_consent_logs').get();
+
+    return ok(res, {
+      tickets: rows.map(formatTakedownRow),
+      summary: {
+        pendingCount: Number(pendingCountRow?.cnt || 0),
+        totalCount: rows.length,
+        activeBiometricConsents: Number(bioCountRow?.cnt || 0),
+        privacyConsentLogs: Number(privCountRow?.cnt || 0),
+      },
+    });
+  }));
+
+  router.post('/takedowns', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const tenantId = String(body.tenantId || '').trim();
+    const productId = String(body.productId || '').trim() || null;
+    const complainantName = String(body.complainantName || '').trim();
+    const patentNo = String(body.patentNo || '').trim();
+    const evidenceSummary = String(body.evidenceSummary || '').trim();
+
+    if (!tenantId || !complainantName) {
+      return fail(res, 400, '请填写涉事租户 ID 与权利人名称');
+    }
+    const tenant = db.prepare('SELECT id FROM tenants WHERE id = ? OR slug = ?').get(tenantId, tenantId);
+    if (!tenant) return fail(res, 404, '未找到对应涉事租户');
+
+    let resolvedProductId = null;
+    if (productId) {
+      const prod = db.prepare('SELECT id FROM products WHERE tenant_id = ? AND (id = ? OR legacy_code = ?) LIMIT 1').get(tenant.id, productId, productId);
+      if (!prod) return fail(res, 404, '未在该租户下找到指定商品');
+      resolvedProductId = prod.id;
+    }
+
+    const id = newId('iptk');
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO ip_takedown_tickets (
+        id, tenant_id, product_id, complainant_name, patent_no, evidence_summary,
+        status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?)
+    `).run(id, tenant.id, resolvedProductId, complainantName.slice(0, 80), patentNo.slice(0, 80), evidenceSummary.slice(0, 500), now, now);
+
+    const row = db.prepare(`
+      SELECT tk.*, t.name AS tenant_name, t.slug AS tenant_slug,
+             p.name AS product_name, p.status AS product_status
+      FROM ip_takedown_tickets tk
+      LEFT JOIN tenants t ON t.id = tk.tenant_id
+      LEFT JOIN products p ON p.id = tk.product_id
+      WHERE tk.id = ?
+    `).get(id);
+
+    return ok(res, { ticket: formatTakedownRow(row) }, 201);
+  }));
+
+  router.post('/takedowns/:id/resolve', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const ticketId = req.params.id;
+    const existing = db.prepare('SELECT * FROM ip_takedown_tickets WHERE id = ?').get(ticketId);
+    if (!existing) return fail(res, 404, '未找到该侵权避风港工单');
+
+    const action = String(req.body?.action || '').trim();
+    const note = String(req.body?.note || '').trim().slice(0, 300);
+    const validActions = new Set(['hide_product', 'restore_product', 'counter_notify', 'resolve']);
+    if (!validActions.has(action)) {
+      return fail(res, 400, '无效的处置动作，仅支持 hide_product / restore_product / counter_notify / resolve');
+    }
+
+    const nextStatusMap = {
+      hide_product: 'hidden',
+      restore_product: 'restored',
+      counter_notify: 'counter_notified',
+      resolve: 'resolved',
+    };
+    const nextStatus = nextStatusMap[action];
+    const now = new Date().toISOString();
+    const nextSummary = note
+      ? `${existing.evidence_summary ? `${existing.evidence_summary} | ` : ''}[超管处置 ${now.slice(0, 16)}] ${note}`
+      : existing.evidence_summary;
+
+    withTransaction((tx) => {
+      tx.prepare(`
+        UPDATE ip_takedown_tickets
+        SET status = ?, evidence_summary = ?, updated_at = ?
+        WHERE id = ?
+      `).run(nextStatus, nextSummary, now, ticketId);
+
+      if (existing.product_id) {
+        if (action === 'hide_product') {
+          tx.prepare("UPDATE products SET status = 'off_shelf', updated_at = ? WHERE id = ? AND tenant_id = ?")
+            .run(now, existing.product_id, existing.tenant_id);
+        } else if (action === 'restore_product') {
+          tx.prepare("UPDATE products SET status = 'on_sale', updated_at = ? WHERE id = ? AND tenant_id = ?")
+            .run(now, existing.product_id, existing.tenant_id);
+        }
+      }
+    }, db);
+
+    const updated = db.prepare(`
+      SELECT tk.*, t.name AS tenant_name, t.slug AS tenant_slug,
+             p.name AS product_name, p.status AS product_status
+      FROM ip_takedown_tickets tk
+      LEFT JOIN tenants t ON t.id = tk.tenant_id
+      LEFT JOIN products p ON p.id = tk.product_id
+      WHERE tk.id = ?
+    `).get(ticketId);
+
+    return ok(res, { ticket: formatTakedownRow(updated) });
+  }));
+
+  // ---------- 7. 超管手动/定时触发 90 天过期房间照物理清理 ----------
+  router.post('/compliance/retention-cleanup', wrapAsync(async (req, res) => {
+    const dryRun = Boolean(req.body?.dryRun);
+    const uploadsDir = String(req.app?.locals?.platformUploadsDir || '');
+    const result = cleanupExpiredRooms({ uploadsDir, dryRun });
+    return ok(res, result);
+  }));
+
+  // ---------- 8. 生产基础设施与 PG16 / Step-5 模型就绪度诊断 ----------
+  router.get('/system/readiness', wrapAsync(async (_req, res) => {
+    const postgres = await checkPostgresReadiness();
+    const llm = getLlmStatus();
+    return ok(res, {
+      postgres,
+      llm,
+      tryonProviders: {
+        arkKeyConfigured: Boolean(process.env.ARK_API_KEY),
+        arkImageModel: process.env.ARK_IMAGE_MODEL || null,
+        dashScopeConfigured: Boolean(process.env.DASHSCOPE_API_KEY),
+      },
+      checkedAt: new Date().toISOString(),
     });
   }));
 

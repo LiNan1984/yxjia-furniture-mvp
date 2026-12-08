@@ -68,6 +68,7 @@ function normalizeProduct(raw) {
     showroomLevel: raw.showroomLevel || raw.showroom_level || 'public',
     status: raw.status || 'on_sale',
     isSourced: Boolean(raw.isSourced),
+    skus: Array.isArray(raw.skus) ? raw.skus : [],
   };
 }
 
@@ -254,15 +255,24 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
 
       <div id="moments-preview-area"></div>
 
-      <div class="switch-row" style="padding:10px 12px;background:var(--brand-soft);border-radius:12px;border:1px solid var(--brand-border);margin-bottom:14px;">
+      <div class="switch-row" style="padding:10px 12px;background:var(--brand-soft);border-radius:12px;border:1px solid var(--brand-border);margin-bottom:10px;">
         <div>
           <div class="switch-row__title">✨ 自动 AI 去除车间杂乱背景变棚拍图</div>
-          <div class="switch-row__desc">自动抠除车间纸箱/塑料膜，生成干净棚拍白底图与高质感主图</div>
+          <div class="switch-row__desc">自动抠除车间纸箱/塑料膜，生成干净棚拍白底图与高质感主图（原图自动保留进相册）</div>
         </div>
         <label class="toggle">
           <input type="checkbox" id="moments-beautify" checked />
           <span class="toggle-track"></span>
         </label>
+      </div>
+
+      <div class="field" style="margin-bottom:12px;">
+        <label for="moments-scene-style">棚拍重生影棚风格</label>
+        <select id="moments-scene-style">
+          <option value="warm_minimal">暖调奶油极简影棚（家具通用最耐看）</option>
+          <option value="pure_white">纯净白底电商棚拍（突出轮廓与面料）</option>
+          <option value="luxury_gallery">意式高定艺术馆微水泥（高客单真皮/实木）</option>
+        </select>
       </div>
 
       <div class="form-grid-2">
@@ -345,6 +355,7 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
         fd.append('mode', 'photos');
         fd.append('targetStatus', status);
         fd.append('studioBeautify', beautify ? 'true' : 'false');
+        fd.append('sceneStyle', panel.querySelector('#moments-scene-style')?.value || 'warm_minimal');
         fd.append('categoryId', categoryId);
         selectedFiles.forEach((it) => fd.append('files', it.file));
 
@@ -614,7 +625,9 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
       craftProof: { frame: '', sponge: '', fabric: '', inspection: '' },
       showroomLevel: 'public',
       status: 'on_sale',
+      skus: [],
     };
+    const draftSkus = Array.isArray(p.skus) ? p.skus.map((s) => ({ ...s })) : [];
 
     const panel = openModal({
       title: existing ? `编辑商品 · ${p.name}` : '✍️ 单款精细录入商品',
@@ -717,6 +730,20 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
             <input id="pe-size-text" type="text" value="${escHtml(p.sizeText)}" placeholder="如：3.2 米 × 1.05 米（支持每 10cm 改尺）" />
           </div>
 
+          <div class="card" style="background:var(--cream);margin-bottom:14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <div>
+                <div style="font-size:14px;font-weight:700;">📐 多 SKU 规格矩阵（如 2.8m / 3.2m / 3.6m 不同价）</div>
+                <div style="font-size:12px;color:var(--gray);">配置后顾客在展厅详情与算价单可直接点选规格联动售价</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn--soft btn--sm" id="pe-sku-preset-btn">⚡ 一键生成 2.8/3.2/3.6m</button>
+                <button type="button" class="btn btn--outline btn--sm" id="pe-sku-add-btn">+ 新增规格</button>
+              </div>
+            </div>
+            <div id="pe-sku-matrix-rows" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+
           <div class="card" style="background:var(--brand-soft);border-color:var(--brand-border);margin-bottom:14px;">
             <div style="font-size:14px;font-weight:700;color:var(--brand-ink);margin-bottom:8px;">🪵 内架工艺证据链标签（提升高客单成交信任）</div>
             <div class="form-grid-2">
@@ -778,6 +805,73 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
       });
     });
 
+    // 多 SKU 规格矩阵可视化编辑
+    const skuRowsEl = panel.querySelector('#pe-sku-matrix-rows');
+    const renderSkuRows = () => {
+      if (!skuRowsEl) return;
+      if (draftSkus.length === 0) {
+        skuRowsEl.innerHTML = `<div style="font-size:12.5px;color:var(--gray);padding:6px 2px;">暂未配置多规格（可点右上角「一键生成 2.8/3.2/3.6m」或「+ 新增规格」）</div>`;
+        return;
+      }
+      skuRowsEl.innerHTML = draftSkus.map((s, idx) => `
+        <div class="sku-matrix-row" data-sku-row="${idx}" style="display:grid;grid-template-columns:1.4fr 0.85fr 0.85fr 0.85fr auto;gap:6px;align-items:center;padding:8px;border-radius:10px;background:#FFF;border:1px solid var(--stone);">
+          <input type="text" data-sku-field="specLabel" value="${escHtml(s.specLabel || '')}" placeholder="规格名 如 3.2m贵妃位" style="min-height:36px;padding:0 8px;font-size:13px;" />
+          <input type="number" data-sku-field="lengthMm" min="0" value="${escHtml(s.lengthMm || '')}" placeholder="长mm" style="min-height:36px;padding:0 8px;font-size:13px;" />
+          <input type="number" data-sku-field="retailYuan" min="0" value="${escHtml(fenToYuanInput(s.retailPriceFen))}" placeholder="零售(元)" style="min-height:36px;padding:0 8px;font-size:13px;" />
+          <input type="number" data-sku-field="wholesaleYuan" min="0" value="${escHtml(fenToYuanInput(s.wholesalePriceFen))}" placeholder="批发(元)" style="min-height:36px;padding:0 8px;font-size:13px;" />
+          <button type="button" class="btn btn--danger-outline btn--sm" data-sku-del="${idx}" style="min-height:34px;padding:0 8px;">删</button>
+        </div>
+      `).join('');
+
+      skuRowsEl.querySelectorAll('.sku-matrix-row').forEach((row) => {
+        const idx = parseInt(row.dataset.skuRow, 10);
+        row.querySelectorAll('[data-sku-field]').forEach((inp) => {
+          inp.addEventListener('input', () => {
+            const field = inp.dataset.skuField;
+            if (!draftSkus[idx]) return;
+            if (field === 'specLabel') draftSkus[idx].specLabel = inp.value;
+            else if (field === 'lengthMm') draftSkus[idx].lengthMm = parseInt(inp.value, 10) || 0;
+            else if (field === 'retailYuan') draftSkus[idx].retailPriceFen = yuanInputToFen(inp.value);
+            else if (field === 'wholesaleYuan') draftSkus[idx].wholesalePriceFen = yuanInputToFen(inp.value);
+          });
+        });
+      });
+      skuRowsEl.querySelectorAll('[data-sku-del]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = parseInt(btn.dataset.skuDel, 10);
+          draftSkus.splice(idx, 1);
+          renderSkuRows();
+        });
+      });
+    };
+
+    panel.querySelector('#pe-sku-add-btn')?.addEventListener('click', () => {
+      draftSkus.push({
+        skuCode: `SKU-${draftSkus.length + 1}`,
+        specLabel: '',
+        lengthMm: 3000,
+        retailPriceFen: yuanInputToFen(panel.querySelector('#pe-retail')?.value) || 498000,
+        wholesalePriceFen: yuanInputToFen(panel.querySelector('#pe-wholesale')?.value) || 0,
+      });
+      renderSkuRows();
+    });
+
+    panel.querySelector('#pe-sku-preset-btn')?.addEventListener('click', () => {
+      const baseRetail = yuanInputToFen(panel.querySelector('#pe-retail')?.value) || 498000;
+      const baseWholesale = yuanInputToFen(panel.querySelector('#pe-wholesale')?.value) || Math.round(baseRetail * 0.55);
+      draftSkus.splice(
+        0,
+        draftSkus.length,
+        { skuCode: 'S-280', specLabel: '2.8米 直排三人位', lengthMm: 2800, retailPriceFen: baseRetail, wholesalePriceFen: baseWholesale },
+        { skuCode: 'S-320', specLabel: '3.2米 贵妃位/大三人', lengthMm: 3200, retailPriceFen: baseRetail + 80000, wholesalePriceFen: baseWholesale + 45000 },
+        { skuCode: 'S-360', specLabel: '3.6米 大横厅尊享版', lengthMm: 3600, retailPriceFen: baseRetail + 160000, wholesalePriceFen: baseWholesale + 90000 },
+      );
+      renderSkuRows();
+      showToast('已生成 2.8m / 3.2m / 3.6m 三档规格矩阵，可按需微调价格');
+    });
+
+    renderSkuRows();
+
     const saveBtn = panel.querySelector('#pe-save-btn');
     saveBtn.addEventListener('click', async () => {
       const name = panel.querySelector('#pe-name').value.trim();
@@ -804,6 +898,17 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
         inspection: panel.querySelector('#pe-craft-inspect').value.trim(),
       };
 
+      const cleanedSkus = draftSkus
+        .filter((s) => String(s.specLabel || '').trim())
+        .map((s, idx) => ({
+          id: s.id || undefined,
+          skuCode: s.skuCode || `SKU-${idx + 1}`,
+          specLabel: String(s.specLabel).trim(),
+          lengthMm: Number(s.lengthMm) || 0,
+          retailPriceFen: Number(s.retailPriceFen) || 0,
+          wholesalePriceFen: Number(s.wholesalePriceFen) || 0,
+        }));
+
       const payload = {
         name,
         subtitle: panel.querySelector('#pe-subtitle').value.trim(),
@@ -823,6 +928,7 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
         craftProof,
         highlights,
         description: panel.querySelector('#pe-desc').value.trim(),
+        skus: cleanedSkus,
       };
 
       saveBtn.disabled = true;
@@ -881,6 +987,7 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
             </div>
             <div class="product-card__tags">
               ${p.sizeText ? `<span class="badge badge--neutral">📐 ${escHtml(p.sizeText)}</span>` : ''}
+              ${Array.isArray(p.skus) && p.skus.length > 0 ? `<span class="badge badge--info">🏷️ 多规格 ×${p.skus.length}</span>` : ''}
               ${craftKeys.length ? `<span class="badge badge--brand">🪵 工艺证据 ×${craftKeys.length}</span>` : ''}
             </div>
           </div>
@@ -891,6 +998,7 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
             : `<button type="button" class="btn btn--outline btn--sm" data-prod-toggle="${escHtml(p.id)}">
                  ${p.status === 'on_sale' ? '一键下架' : '一键上架'}
                </button>
+               <button type="button" class="btn btn--soft btn--sm" data-prod-reshoot="${escHtml(p.id)}">✨ 棚拍重生</button>
                <button type="button" class="btn btn--soft btn--sm" data-prod-edit="${escHtml(p.id)}">编辑改价</button>
                <button type="button" class="btn btn--danger-outline btn--sm" data-prod-del="${escHtml(p.id)}" style="flex:0 0 auto;">删除</button>`}
         </div>
@@ -1016,6 +1124,64 @@ export function createProductsTab({ mountEl, getContext, onProductsUpdated, onGo
       btn.addEventListener('click', () => {
         const prod = state.products.find((x) => x.id === btn.dataset.prodEdit);
         if (prod) openProductEditorModal(prod);
+      });
+    });
+
+    mountEl.querySelectorAll('[data-prod-reshoot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const prod = state.products.find((x) => x.id === btn.dataset.prodReshoot);
+        if (!prod) return;
+        const panel = openModal({
+          title: `✨ AI 棚拍重生 · ${prod.name}`,
+          bodyHtml: `
+            <p style="margin:0 0 12px;font-size:13.5px;color:var(--gray);">
+              去除车间/展厅杂物背景，换成干净杂志级影棚主图（原图自动保留在商品相册中，不丢失）。
+            </p>
+            <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;">
+              <img src="${escHtml(prod.coverImage)}" alt="${escHtml(prod.name)}" style="width:92px;height:72px;border-radius:10px;object-fit:cover;border:1px solid var(--stone);" />
+              <div class="field" style="flex:1;margin:0;">
+                <label for="reshoot-style-select">选择影棚重生风格</label>
+                <select id="reshoot-style-select">
+                  <option value="warm_minimal">暖调奶油极简影棚</option>
+                  <option value="pure_white">纯净白底电商棚拍</option>
+                  <option value="luxury_gallery">意式高定艺术馆微水泥</option>
+                </select>
+              </div>
+            </div>
+            <div id="reshoot-result-box"></div>
+          `,
+          footerHtml: `
+            <button type="button" class="btn btn--outline" data-modal-close>关闭</button>
+            <button type="button" class="btn btn--primary" id="reshoot-run-btn">✨ 立即棚拍重生并替换主图</button>
+          `,
+        });
+        if (!panel) return;
+        const runBtn = panel.querySelector('#reshoot-run-btn');
+        const resBox = panel.querySelector('#reshoot-result-box');
+        runBtn?.addEventListener('click', async () => {
+          const sceneStyle = panel.querySelector('#reshoot-style-select')?.value || 'warm_minimal';
+          runBtn.disabled = true;
+          runBtn.textContent = '正在棚拍重绘主图…';
+          try {
+            const res = await StudioApi.studioReshootProduct(prod.id, { sceneStyle, applyAsCover: true });
+            const gradeTag = res.resultGrade === 'ai_reshoot' ? 'AI 真棚拍重绘' : '影棚柔光增强版';
+            if (resBox) {
+              resBox.innerHTML = `
+                <div style="padding:10px;border-radius:12px;background:var(--cream);text-align:center;">
+                  <div style="font-size:12.5px;font-weight:700;color:var(--brand-ink);margin-bottom:8px;">✅ 已生成并替换主图（${escHtml(gradeTag)} · ${res.latencyMs || 0}ms）</div>
+                  <img src="${escHtml(res.reshootImageUrl || res.coverImage)}" alt="棚拍重生结果" style="max-width:100%;max-height:220px;border-radius:10px;object-fit:contain;" />
+                </div>
+              `;
+            }
+            showToast(`「${prod.name}」棚拍主图已更新！`, 'success');
+            await refresh();
+          } catch (err) {
+            showToast(err.message || '棚拍重生失败', 'error');
+          } finally {
+            runBtn.disabled = false;
+            runBtn.textContent = '✨ 换个风格重新棚拍';
+          }
+        });
       });
     });
 

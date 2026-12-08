@@ -522,6 +522,29 @@ CREATE TABLE IF NOT EXISTS privacy_consent_logs (
   consented_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS staff_handover_logs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  from_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  actor_user_id TEXT,
+  transferred_leads INTEGER NOT NULL DEFAULT 0,
+  revoked_sessions INTEGER NOT NULL DEFAULT 0,
+  deactivated_source INTEGER NOT NULL DEFAULT 1,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS briefing_dispatches (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  briefing_date TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'local_preview',
+  status TEXT NOT NULL DEFAULT 'sent',
+  summary_json TEXT NOT NULL DEFAULT '{}',
+  sent_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tenants_domain ON tenants(custom_domain);
 CREATE INDEX IF NOT EXISTS idx_tenants_status ON tenants(status, tenant_type);
 CREATE INDEX IF NOT EXISTS idx_tenant_members_user ON tenant_members(user_id, status);
@@ -546,7 +569,25 @@ CREATE INDEX IF NOT EXISTS idx_usage_tenant_created ON usage_ledger(tenant_id, c
 CREATE INDEX IF NOT EXISTS idx_voice_ops_tenant ON voice_admin_ops(tenant_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, scope);
 CREATE INDEX IF NOT EXISTS idx_sms_phone_purpose ON sms_codes(phone, purpose, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_handover_tenant ON staff_handover_logs(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_briefing_tenant_date ON briefing_dispatches(tenant_id, briefing_date);
 `;
+
+function ensureColumn(db, tableName, columnName, columnDefSql) {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  if (!cols.some((c) => c.name === columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDefSql};`);
+  }
+}
+
+function runSchemaMigrations(db) {
+  // P2 线索公海与导购离职交接增量列（幂等兼容既有 platform.sqlite）
+  ensureColumn(db, 'leads_appointments', 'assigned_user_id', 'TEXT');
+  ensureColumn(db, 'leads_appointments', 'claimed_at', 'TEXT');
+  ensureColumn(db, 'leads_appointments', 'first_contacted_at', 'TEXT');
+  ensureColumn(db, 'leads_appointments', 'reclaimed_count', 'INTEGER NOT NULL DEFAULT 0');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_leads_pool_claim ON leads_appointments(tenant_id, status, assigned_user_id, claimed_at);');
+}
 
 function resolveDbPath(customPath) {
   return customPath || process.env.PLATFORM_DB_PATH || DEFAULT_DB_PATH;
@@ -578,6 +619,7 @@ export function getDb(customPath) {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
+  runSchemaMigrations(db);
 
   dbInstance = db;
   currentDbPath = targetPath;

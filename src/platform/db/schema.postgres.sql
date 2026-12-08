@@ -596,4 +596,53 @@ CREATE POLICY rls_privacy_consent_logs ON privacy_consent_logs
   USING (app_is_platform_admin() OR tenant_id = app_current_tenant_id())
   WITH CHECK (app_is_platform_admin() OR tenant_id = app_current_tenant_id());
 
+-- ============================================================================
+-- P2 留存增效扩展：10 分钟试摆线索公海回收、导购离职交接审计与每日 08:30 经营早报
+-- ============================================================================
+ALTER TABLE leads_appointments
+  ADD COLUMN IF NOT EXISTS assigned_user_id   TEXT REFERENCES users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS claimed_at         TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS first_contacted_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS reclaimed_count    INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_leads_pool_claim
+  ON leads_appointments(tenant_id, status, assigned_user_id, claimed_at);
+
+CREATE TABLE IF NOT EXISTS staff_handover_logs (
+  id                 TEXT PRIMARY KEY,
+  tenant_id          TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  from_user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  actor_user_id      TEXT REFERENCES users(id) ON DELETE SET NULL,
+  transferred_leads  INTEGER NOT NULL DEFAULT 0,
+  revoked_sessions   INTEGER NOT NULL DEFAULT 0,
+  deactivated_source BOOLEAN NOT NULL DEFAULT TRUE,
+  reason             TEXT NOT NULL DEFAULT '',
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS briefing_dispatches (
+  id            TEXT PRIMARY KEY,
+  tenant_id     TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  briefing_date TEXT NOT NULL,
+  channel       TEXT NOT NULL DEFAULT 'local_preview',
+  status        TEXT NOT NULL DEFAULT 'sent',
+  summary_json  JSONB NOT NULL DEFAULT '{}'::jsonb,
+  sent_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_handover_tenant ON staff_handover_logs(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_briefing_tenant_date ON briefing_dispatches(tenant_id, briefing_date);
+
+ALTER TABLE staff_handover_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE briefing_dispatches ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY rls_staff_handover_logs ON staff_handover_logs
+  USING (app_is_platform_admin() OR tenant_id = app_current_tenant_id())
+  WITH CHECK (app_is_platform_admin() OR tenant_id = app_current_tenant_id());
+
+CREATE POLICY rls_briefing_dispatches ON briefing_dispatches
+  USING (app_is_platform_admin() OR tenant_id = app_current_tenant_id())
+  WITH CHECK (app_is_platform_admin() OR tenant_id = app_current_tenant_id());
+
 COMMIT;

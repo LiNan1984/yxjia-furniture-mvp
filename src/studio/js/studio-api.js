@@ -797,11 +797,12 @@ export const StudioApi = {
     }
   },
 
-  // --- 客户意向雷达 ---
-  async getLeads({ type = '', status = '', limit = 100 } = {}) {
+  // --- 客户意向雷达 & 10 分钟公海回收 & 每日早报 & 导购交接 ---
+  async getLeads({ type = '', status = '', pool = '', limit = 100 } = {}) {
     const qs = new URLSearchParams();
     if (type) qs.set('leadType', type);
     if (status) qs.set('status', status);
+    if (pool) qs.set('pool', pool);
     if (limit) qs.set('limit', String(limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     const res = await apiRequest(`/api/studio/leads${suffix}`);
@@ -816,6 +817,56 @@ export const StudioApi = {
     const res = await apiRequest(`/api/studio/leads/${encodeURIComponent(leadId)}`, {
       method: 'PATCH',
       body: patch,
+    });
+    return res.data || res;
+  },
+
+  async claimLead(leadId, payload = {}) {
+    const res = await apiRequest(`/api/studio/leads/${encodeURIComponent(leadId)}/claim`, {
+      method: 'POST',
+      body: payload,
+    });
+    return res.data || res;
+  },
+
+  async reclaimStaleLeads(timeoutMinutes = 10) {
+    const res = await apiRequest('/api/studio/leads/pool/reclaim', {
+      method: 'POST',
+      body: { timeoutMinutes },
+    });
+    return res.data || res;
+  },
+
+  async getDailyBriefing() {
+    const res = await apiRequest('/api/studio/briefing/daily');
+    return res.data || res;
+  },
+
+  async sendDailyBriefing(force = true) {
+    const res = await apiRequest('/api/studio/briefing/daily/send', {
+      method: 'POST',
+      body: { force },
+    });
+    return res.data || res;
+  },
+
+  async getStaff() {
+    const res = await apiRequest('/api/studio/staff');
+    return res.data || res;
+  },
+
+  async addStaffMember(payload) {
+    const res = await apiRequest('/api/studio/staff', {
+      method: 'POST',
+      body: payload,
+    });
+    return res.data || res;
+  },
+
+  async handoverStaff(fromUserId, payload) {
+    const res = await apiRequest(`/api/studio/staff/${encodeURIComponent(fromUserId)}/handover`, {
+      method: 'POST',
+      body: payload,
     });
     return res.data || res;
   },
@@ -868,6 +919,22 @@ export const StudioApi = {
     const res = await apiRequest(`/api/studio/products/${encodeURIComponent(productId)}/image`, {
       method: 'POST',
       body,
+    });
+    return res.data || res;
+  },
+
+  async studioReshootProduct(productId, payload = {}) {
+    const res = await apiRequest(`/api/studio/products/${encodeURIComponent(productId)}/studio-reshoot`, {
+      method: 'POST',
+      body: payload,
+    });
+    return res.data || res;
+  },
+
+  async updateProductSkus(productId, skus) {
+    const res = await apiRequest(`/api/studio/products/${encodeURIComponent(productId)}/skus`, {
+      method: 'PUT',
+      body: { skus },
     });
     return res.data || res;
   },
@@ -940,6 +1007,28 @@ export const StudioApi = {
     return res.data || res;
   },
 
+  // --- 合规：声音克隆 / 真人肖像本人 10 秒授权留痕（biometric_consents） ---
+  async getBiometricConsents() {
+    const res = await apiRequest('/api/studio/compliance/biometric-consents');
+    return res.data || res;
+  },
+
+  async createBiometricConsent(payload) {
+    const res = await apiRequest('/api/studio/compliance/biometric-consents', {
+      method: 'POST',
+      body: payload,
+    });
+    return res.data || res;
+  },
+
+  async revokeBiometricConsent(consentId) {
+    const res = await apiRequest(`/api/studio/compliance/biometric-consents/${encodeURIComponent(consentId)}/revoke`, {
+      method: 'POST',
+      body: {},
+    });
+    return res.data || res;
+  },
+
   // --- 上游厂带下游百店网络 ---
   async getNetworkOverview() {
     const res = await apiRequest('/api/studio/network/overview');
@@ -962,6 +1051,14 @@ export const StudioApi = {
     return res.data || res;
   },
 
+  async syncSupplyLinkNew(linkId) {
+    const res = await apiRequest(`/api/studio/network/links/${encodeURIComponent(linkId)}/sync-new`, {
+      method: 'POST',
+      body: {},
+    });
+    return res.data || res;
+  },
+
   async claimFactory(payload) {
     const res = await apiRequest('/api/studio/network/claim', {
       method: 'POST',
@@ -978,7 +1075,18 @@ export const StudioApi = {
     return res.data || res;
   },
 
-  // --- 语音管店 Agent（Preview → Apply → 30s Undo） ---
+  // --- 语音管店 Agent（微信录音 ASR 兜底 → Preview → Apply → 30s Undo） ---
+  async transcribeVoiceAdmin(audioBlob, { filename = 'voice.webm', autoPreview = true } = {}) {
+    const fd = new FormData();
+    fd.append('audio', audioBlob, filename);
+    if (autoPreview) fd.append('autoPreview', '1');
+    const res = await apiRequest('/api/studio/voice-admin/transcribe', {
+      method: 'POST',
+      body: fd,
+    });
+    return res.data || res;
+  },
+
   async previewVoiceAdmin(commandText) {
     const res = await apiRequest('/api/studio/voice-admin/preview', {
       method: 'POST',
@@ -1000,6 +1108,11 @@ export const StudioApi = {
       method: 'POST',
       body: { opId },
     });
+    return res.data || res;
+  },
+
+  async getVoiceAdminHistory(limit = 20) {
+    const res = await apiRequest(`/api/studio/voice-admin/history?limit=${encodeURIComponent(limit)}`);
     return res.data || res;
   },
 };

@@ -16,6 +16,9 @@ import { createTenantPublicRouter } from './routes/tenant-public.js';
 import { createStudioRouter } from './routes/studio.js';
 import { createOpsRouter } from './routes/ops.js';
 import { createMallRouter } from './routes/mall.js';
+import { startRetentionScheduler } from './services/retention-cleanup.js';
+import { startDailyBriefingScheduler } from './services/daily-briefing.js';
+import { startLeadPoolScheduler } from './services/lead-pool.js';
 
 const STATIC_EXT_RE = /\.(js|mjs|cjs|css|map|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|otf|json|txt|xml|mp3|wav|ogg|mp4|webm|pdf)$/i;
 
@@ -52,6 +55,10 @@ export async function mountPlatform(app, paths = {}) {
 
   // 1. 初始化多租户 SQLite 与 3 家示范租户（幂等）
   const initInfo = initPlatformDb();
+  app.locals.platformUploadsDir = UPLOADS_DIR;
+  startRetentionScheduler({ uploadsDir: UPLOADS_DIR });
+  startDailyBriefingScheduler();
+  startLeadPoolScheduler();
 
   // 2. 实例化并挂载四大 API 路由
   const tenantPublicRouter = createTenantPublicRouter({ ROOT, UPLOADS_DIR, PUBLIC_DIR, IMAGES_DIR });

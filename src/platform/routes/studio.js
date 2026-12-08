@@ -55,6 +55,20 @@ import {
   listVoiceOps,
 } from '../services/voice-admin.js';
 import { isSafeWebhookUrl } from '../services/notify.js';
+import { transcribeAudioBuffer } from '../services/llm-client.js';
+import { generateStudioReshootImage } from '../services/tryon-router.js';
+import {
+  buildDailyBriefing,
+  dispatchDailyBriefing,
+  listRecentBriefings,
+} from '../services/daily-briefing.js';
+import {
+  claimLead,
+  reclaimStaleLeads,
+  listTenantStaff,
+  handoverStaffAssets,
+  listHandoverLogs,
+} from '../services/lead-pool.js';
 
 const STUDIO_ROLES = new Set(['owner', 'operator', 'guide']);
 const DEMO_SLUGS = new Set(['yinxing', 'longjiang-muye', 'nankang-songhe']);
@@ -88,6 +102,35 @@ async function getSharp() {
   }
   return cachedSharpPromise;
 }
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/mp3',
+  'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac',
+  'audio/ogg', 'audio/webm', 'audio/flac', 'application/octet-stream',
+]);
+const ALLOWED_AUDIO_EXTS = new Set(['.wav', '.mp3', '.m4a', '.mp4', '.ogg', '.webm', '.aac', '.flac']);
+
+const uploadAudio = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(String(file?.originalname || '')).toLowerCase();
+    const mime = String(file?.mimetype || '').toLowerCase().split(';')[0].trim();
+    if (ext && FORBIDDEN_UPLOAD_EXTS.has(ext)) {
+      const err = new Error(`不支持上传不安全的文件类型（${ext}）`);
+      err.status = 400;
+      return cb(err);
+    }
+    const mimeOk = ALLOWED_AUDIO_MIMES.has(mime) || mime.startsWith('audio/');
+    const extOk = !ext || ALLOWED_AUDIO_EXTS.has(ext);
+    if (!mimeOk || !extOk) {
+      const err = new Error(`不支持的音频格式（${mime || ext || 'unknown'}），请上传 WAV/MP3/M4A/OGG/WebM 语音`);
+      err.status = 400;
+      return cb(err);
+    }
+    return cb(null, true);
+  },
+});
 
 const uploadAny = multer({
   storage: multer.memoryStorage(),
@@ -1396,6 +1439,109 @@ export function createStudioRouter(options = {}) {
     return ok(res, { tenant: formatStudioTenant(updated) });
   }));
 
+  function fetchSkusByProductIds(db, productIds, memberRole) {
+    if (!Array.isArray(productIds) || productIds.length === 0) return new Map();
+    const placeholders = productIds.map(() => '?').join(',');
+    const rows = db.prepare(`
+      SELECT * FROM product_skus
+      WHERE product_id IN (${placeholders}) AND status = 'active'
+      ORDER BY retail_price_fen ASC, created_at ASC
+    `).all(...productIds);
+
+    const map = new Map();
+    for (const r of rows) {
+      if (!map.has(r.product_id)) map.set(r.product_id, []);
+      const item = {
+        id: r.id,
+        skuCode: r.sku_code,
+        specLabel: r.spec_label || r.sku_code,
+        attrs: safeJsonParse(r.attrs_json, {}),
+        lengthMm: Number(r.length_mm) || 0,
+        widthMm: Number(r.width_mm) || 0,
+        heightMm: Number(r.height_mm) || 0,
+        retailPriceFen: Number(r.retail_price_fen) || 0,
+        stockQty: Number(r.stock_qty) || 0,
+        stockMode: r.stock_mode || 'in_stock',
+        leadTimeDays: Number(r.lead_time_days) || 7,
+        skuImage: r.sku_image || '',
+      };
+      if (memberRole !== 'guide') {
+        item.wholesalePriceFen = Number(r.wholesale_price_fen) || 0;
+        item.costPriceFen = Number(r.cost_price_fen) || 0;
+      }
+      map.get(r.product_id).push(item);
+    }
+    return map;
+  }
+
+  function syncProductSkusTx(tx, tenantId, productId, skusInput, memberRole) {
+    if (!Array.isArray(skusInput)) return null;
+    const existingRows = tx.prepare('SELECT * FROM product_skus WHERE tenant_id = ? AND product_id = ?').all(tenantId, productId);
+    const existingById = new Map(existingRows.map((r) => [r.id, r]));
+
+    tx.prepare('DELETE FROM product_skus WHERE tenant_id = ? AND product_id = ?').run(tenantId, productId);
+    const now = new Date().toISOString();
+    const cleanSkus = skusInput
+      .filter((s) => s && typeof s === 'object' && String(s.specLabel || s.skuCode || '').trim())
+      .slice(0, 30);
+
+    const ins = tx.prepare(`
+      INSERT INTO product_skus (
+        id, tenant_id, product_id, sku_code, spec_label, attrs_json,
+        length_mm, width_mm, height_mm,
+        retail_price_fen, wholesale_price_fen, cost_price_fen,
+        stock_qty, stock_mode, lead_time_days, sku_image, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+    `);
+
+    const retailPrices = [];
+    cleanSkus.forEach((s, idx) => {
+      const prev = s.id ? existingById.get(s.id) : null;
+      const skuId = (s.id && typeof s.id === 'string' && prev) ? s.id : newId('sku');
+      const specLabel = String(s.specLabel || s.label || s.skuCode || `规格${idx + 1}`).trim().slice(0, 60);
+      const skuCode = String(s.skuCode || `SKU-${idx + 1}`).trim().slice(0, 40);
+      const retailFen = toFen(s.retailPriceFen, s.retailPriceYuan, '');
+      const wholesaleFen = memberRole === 'guide'
+        ? (Number(prev?.wholesale_price_fen) || 0)
+        : toFen(s.wholesalePriceFen, s.wholesalePriceYuan, '');
+      const costFen = memberRole === 'guide'
+        ? (Number(prev?.cost_price_fen) || 0)
+        : toFen(s.costPriceFen, s.costPriceYuan, '');
+      const dims = s.lengthMm ? { lengthMm: Number(s.lengthMm) || 0, widthMm: Number(s.widthMm) || 0, heightMm: Number(s.heightMm) || 0 } : parseSizeTextToMm(specLabel);
+      const lengthMm = Math.max(0, Math.round(Number(s.lengthMm) || dims.lengthMm || 0));
+      const widthMm = Math.max(0, Math.round(Number(s.widthMm) || dims.widthMm || 0));
+      const heightMm = Math.max(0, Math.round(Number(s.heightMm) || dims.heightMm || 0));
+      const stockQty = Math.max(0, Math.round(Number(s.stockQty) || 0));
+      const stockMode = ['in_stock', 'made_to_order', 'out_of_stock'].includes(s.stockMode) ? s.stockMode : 'in_stock';
+      const leadTimeDays = Math.max(0, Math.min(180, Math.round(Number(s.leadTimeDays) || 7)));
+      const attrs = (s.attrs && typeof s.attrs === 'object') ? s.attrs : {};
+      const skuImage = (s.skuImage && isSafeImageUrl(s.skuImage, tenantId)) ? String(s.skuImage).trim() : '';
+
+      ins.run(
+        skuId, tenantId, productId, skuCode, specLabel, JSON.stringify(attrs),
+        lengthMm, widthMm, heightMm,
+        retailFen, wholesaleFen, costFen,
+        stockQty, stockMode, leadTimeDays, skuImage, now
+      );
+      if (retailFen > 0) retailPrices.push(retailFen);
+    });
+
+    if (retailPrices.length > 0) {
+      const minFen = Math.min(...retailPrices);
+      const maxFen = Math.max(...retailPrices);
+      tx.prepare(`
+        UPDATE products
+        SET min_retail_price_fen = ?,
+            max_retail_price_fen = CASE WHEN ? > max_retail_price_fen THEN ? ELSE max_retail_price_fen END,
+            display_price_text = CASE WHEN display_price_text = '' OR display_price_text = '到店询价' THEN ? ELSE display_price_text END,
+            updated_at = ?
+        WHERE id = ? AND tenant_id = ?
+      `).run(minFen, maxFen, maxFen, formatFenToYuanText(minFen, { suffix: ' 起' }), now, productId, tenantId);
+    }
+
+    return cleanSkus.length;
+  }
+
   // ---------- 8. Products CRUD & 3 模批量极速建库 ----------
   router.get('/products', wrapAsync(async (req, res) => {
     const db = getDb();
@@ -1421,11 +1567,14 @@ export function createStudioRouter(options = {}) {
       ORDER BY sort_order ASC, created_at DESC
     `).all(...ownParams);
 
+    const ownSkuMap = fetchSkusByProductIds(db, ownRows.map((r) => r.id), req.memberRole);
+
     const ownProducts = ownRows.map((row) => stripGuideSensitivePrices({
       ...formatProductForViewer(row, {
         viewerRole: req.memberRole,
         tenantPricingPolicy: pricingPolicy,
       }),
+      skus: ownSkuMap.get(row.id) || [],
       isSourced: false,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -1516,13 +1665,20 @@ export function createStudioRouter(options = {}) {
     const rec = buildProductInsertRecord(tenantId, body, 'on_sale');
     withTransaction((tx) => {
       insertProductRow(tx, rec);
+      if (Array.isArray(body.skus)) {
+        syncProductSkusTx(tx, tenantId, rec.id, body.skus, req.memberRole);
+      }
     }, db);
 
     const row = db.prepare('SELECT * FROM products WHERE id = ? AND tenant_id = ?').get(rec.id, tenantId);
+    const skuMap = fetchSkusByProductIds(db, [rec.id], req.memberRole);
     const pricingPolicy = safeJsonParse(req.tenant.pricing_policy_json, {}) || {};
     return ok(res, {
       product: stripGuideSensitivePrices(
-        formatProductForViewer(row, { viewerRole: req.memberRole, tenantPricingPolicy: pricingPolicy }),
+        {
+          ...formatProductForViewer(row, { viewerRole: req.memberRole, tenantPricingPolicy: pricingPolicy }),
+          skus: skuMap.get(rec.id) || [],
+        },
         req.memberRole
       ),
     }, 201);
@@ -1648,12 +1804,102 @@ export function createStudioRouter(options = {}) {
       tenantId
     );
 
+    if (Array.isArray(body.skus)) {
+      withTransaction((tx) => {
+        syncProductSkusTx(tx, tenantId, prodId, body.skus, req.memberRole);
+      }, db);
+    }
+
     const updated = db.prepare('SELECT * FROM products WHERE id = ? AND tenant_id = ?').get(prodId, tenantId);
+    const skuMap = fetchSkusByProductIds(db, [prodId], req.memberRole);
     const pricingPolicy = safeJsonParse(req.tenant.pricing_policy_json, {}) || {};
     return ok(res, {
-      product: formatProductForViewer(updated, { viewerRole: req.memberRole, tenantPricingPolicy: pricingPolicy }),
+      product: stripGuideSensitivePrices({
+        ...formatProductForViewer(updated, { viewerRole: req.memberRole, tenantPricingPolicy: pricingPolicy }),
+        skus: skuMap.get(prodId) || [],
+      }, req.memberRole),
     });
   }));
+
+  // 独立多 SKU 规格矩阵保存接口
+  router.put('/products/:id/skus', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenantId = req.tenant.id;
+    const prodId = req.params.id;
+    const existing = db.prepare('SELECT id FROM products WHERE id = ? AND tenant_id = ?').get(prodId, tenantId);
+    if (!existing) return fail(res, 404, '未找到该自有商品');
+
+    const skusInput = Array.isArray(req.body?.skus) ? req.body.skus : [];
+    withTransaction((tx) => {
+      syncProductSkusTx(tx, tenantId, prodId, skusInput, req.memberRole);
+    }, db);
+
+    const skuMap = fetchSkusByProductIds(db, [prodId], req.memberRole);
+    return ok(res, { productId: prodId, skus: skuMap.get(prodId) || [] });
+  }));
+
+  // 单品一键「AI 棚拍重生」：自动抠除车间/杂乱展厅背景换成纯净影棚主图（保留原图进相册）
+  router.post(
+    '/products/:id/studio-reshoot',
+    requireStudioRoles(['owner', 'operator']),
+    maybeMultipart(uploadAny.any()),
+    wrapAsync(async (req, res) => {
+      const db = getDb();
+      const tenantId = req.tenant.id;
+      const prodId = req.params.id;
+      const existing = db.prepare('SELECT * FROM products WHERE id = ? AND tenant_id = ?').get(prodId, tenantId);
+      if (!existing) return fail(res, 404, '未找到该自有商品');
+
+      const uploaded = Array.isArray(req.files) ? req.files[0] : req.file;
+      let productBuffer = null;
+      if (uploaded && Buffer.isBuffer(uploaded.buffer)) {
+        const mime = String(uploaded.mimetype || '').toLowerCase().trim();
+        if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+          return fail(res, 400, '棚拍原图仅支持 JPG/PNG/WebP/GIF 格式');
+        }
+        productBuffer = uploaded.buffer;
+      } else if (req.body?.imageBase64) {
+        const decoded = decodeBase64Image(req.body.imageBase64);
+        if (!decoded) return fail(res, 400, '图片 Base64 格式无效');
+        productBuffer = decoded.buffer;
+      }
+
+      const sceneStyle = String(req.body?.sceneStyle || 'warm_minimal').trim();
+      const reshoot = await generateStudioReshootImage({
+        tenantId,
+        productBuffer,
+        productUrl: existing.cover_image || '',
+        productName: existing.name,
+        sceneStyle,
+        uploadsDir: UPLOADS_DIR,
+      });
+
+      const applyAsCover = req.body?.applyAsCover !== false && req.body?.applyAsCover !== 'false';
+      const prevGallery = safeJsonParse(existing.gallery_json, []);
+      const nextGallery = [
+        reshoot.imageUrl,
+        ...(existing.cover_image ? [existing.cover_image] : []),
+        ...prevGallery.filter((u) => u && u !== reshoot.imageUrl && u !== existing.cover_image),
+      ].slice(0, 12);
+
+      if (applyAsCover) {
+        db.prepare(`
+          UPDATE products
+          SET cover_image = ?, gallery_json = ?, updated_at = ?
+          WHERE id = ? AND tenant_id = ?
+        `).run(reshoot.imageUrl, JSON.stringify(nextGallery), new Date().toISOString(), prodId, tenantId);
+      }
+
+      return ok(res, {
+        productId: prodId,
+        originalCoverImage: existing.cover_image,
+        coverImage: applyAsCover ? reshoot.imageUrl : existing.cover_image,
+        reshootImageUrl: reshoot.imageUrl,
+        gallery: nextGallery,
+        ...reshoot,
+      });
+    })
+  );
 
   router.delete('/products/:id', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
@@ -1737,9 +1983,12 @@ export function createStudioRouter(options = {}) {
           return fail(res, 400, '请至少上传 1 张商品实拍图');
         }
 
+        const wantReshoot = body.studioBeautify === true || body.studioBeautify === 'true' || body.studioBeautify === '1';
+        const sceneStyle = String(body.sceneStyle || 'warm_minimal').trim();
+
         for (let i = 0; i < imageFiles.length; i += 1) {
           const f = imageFiles[i];
-          const url = await saveProductImageBuffer(UPLOADS_DIR, tenantId, f.buffer, f.mimetype);
+          const rawUrl = await saveProductImageBuffer(UPLOADS_DIR, tenantId, f.buffer, f.mimetype);
           const rawName = path.basename(f.originalname || `新款实拍_${i + 1}`, path.extname(f.originalname || ''))
             .replace(/[_-]+/g, ' ')
             .trim();
@@ -1747,14 +1996,37 @@ export function createStudioRouter(options = {}) {
             ? rawName.slice(0, 40)
             : `${req.tenant.name.slice(0, 6)}新品实拍 #${i + 1}`;
           const categoryId = VALID_CATEGORIES.has(body.categoryId) ? body.categoryId : inferCategoryFromText(name);
+
+          let coverUrl = rawUrl;
+          let gallery = [rawUrl];
+          let reshootNote = '';
+          if (wantReshoot) {
+            try {
+              const reshoot = await generateStudioReshootImage({
+                tenantId,
+                productBuffer: f.buffer,
+                productName: name,
+                sceneStyle,
+                uploadsDir: UPLOADS_DIR,
+              });
+              coverUrl = reshoot.imageUrl;
+              gallery = [reshoot.imageUrl, rawUrl];
+              reshootNote = reshoot.resultGrade === 'ai_reshoot' ? 'AI 棚拍重绘主图' : '影棚柔光增强主图';
+            } catch {
+              // 棚拍异常时降级保留原始实拍图
+            }
+          }
+
           parsedItems.push({
             name,
-            subtitle: '多图拍图极速建库草稿，建议补充零售价与尺寸',
+            subtitle: reshootNote ? `${reshootNote} · 建议补充零售价与尺寸` : '多图拍图极速建库草稿，建议补充零售价与尺寸',
             categoryId,
             minRetailPriceYuan: body.defaultPriceYuan || 0,
-            coverImage: url,
-            gallery: [url],
-            highlights: ['实体工厂/门店实拍原图', '支持 AI 实景客厅试摆'],
+            coverImage: coverUrl,
+            gallery,
+            highlights: reshootNote
+              ? [reshootNote, '保留车间实拍原图可查', '支持 AI 实景客厅试摆']
+              : ['实体工厂/门店实拍原图', '支持 AI 实景客厅试摆'],
           });
         }
 
@@ -1872,7 +2144,37 @@ export function createStudioRouter(options = {}) {
 
   router.post('/avatars/generate', wrapAsync(async (req, res) => {
     const body = req.body || {};
+    const db = getDb();
     const pricingPolicy = safeJsonParse(req.tenant.pricing_policy_json, {}) || {};
+
+    // 合规校验：生物特征（声音克隆 / 真人肖像）支持绑定已有授权留痕或一步内联留痕落库
+    let consentIdToLink = String(body.biometricConsentId || '').trim();
+    const usesBiometric = Boolean(body.clonedVoiceSample || body.customPhotoBase64 || body.styleTrack === 'editorial_portrait' && body.customPhotoBase64);
+    if (body.strictBiometricConsent === true && usesBiometric && !consentIdToLink && !body.biometricConsent) {
+      return fail(res, 400, '使用真人肖像或老板声音克隆前，必须先完成本人 10 秒生物特征授权留痕');
+    }
+    if (consentIdToLink) {
+      const hit = db.prepare('SELECT id, status FROM biometric_consents WHERE id = ? AND tenant_id = ?').get(consentIdToLink, req.tenant.id);
+      if (!hit || hit.status !== 'active') {
+        return fail(res, 400, '生物特征授权记录无效或已撤回，请重新签署本人授权');
+      }
+    } else if (body.biometricConsent && typeof body.biometricConsent === 'object') {
+      const bc = body.biometricConsent;
+      const subjectName = String(bc.subjectName || '').trim();
+      if (!subjectName) return fail(res, 400, '生物特征授权须填写被授权人真实姓名');
+      const consentType = ['voice_clone', 'portrait_likeness', 'both'].includes(bc.consentType) ? bc.consentType : 'both';
+      const nowIso = new Date().toISOString();
+      const declaration = String(bc.declarationText || '本人确认授权本展厅将本人声纹/肖像用于品牌AI导购展示，随时可撤回').trim();
+      const proofHash = crypto.createHash('sha256')
+        .update(`${req.tenant.id}|${subjectName}|${bc.subjectPhone || ''}|${consentType}|${declaration}|${nowIso}`)
+        .digest('hex');
+      consentIdToLink = newId('bioc');
+      db.prepare(`
+        INSERT INTO biometric_consents (
+          id, tenant_id, avatar_id, subject_name, subject_phone, consent_type, proof_hash, status, consented_at
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, 'active', ?)
+      `).run(consentIdToLink, req.tenant.id, subjectName.slice(0, 60), String(bc.subjectPhone || '').slice(0, 20), consentType, proofHash, nowIso);
+    }
 
     const bundle = await generateAvatarBundle({
       tenantId: req.tenant.id,
@@ -1892,10 +2194,120 @@ export function createStudioRouter(options = {}) {
       setAsDefault: Boolean(body.setAsDefault || body.makeDefault || body.isDefault),
     });
 
+    if (body.clonedVoiceSample) {
+      db.prepare('UPDATE avatars SET cloned_voice_sample = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+        .run(String(body.clonedVoiceSample).trim().slice(0, 120), new Date().toISOString(), bundle.id, req.tenant.id);
+      bundle.clonedVoiceSample = String(body.clonedVoiceSample).trim().slice(0, 120);
+    }
+
+    if (consentIdToLink) {
+      db.prepare('UPDATE biometric_consents SET avatar_id = ? WHERE id = ? AND tenant_id = ?')
+        .run(bundle.id, consentIdToLink, req.tenant.id);
+    }
+
     return ok(res, {
       avatar: bundle,
+      biometricConsentId: consentIdToLink || null,
       storePreviewUrl: `/s/${req.tenant.slug}?avatar=${encodeURIComponent(bundle.id)}`,
     }, 201);
+  }));
+
+  // 声音克隆 / 真人肖像本人 10 秒授权留痕（biometric_consents）
+  router.get('/compliance/biometric-consents', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const rows = db.prepare(`
+      SELECT bc.*, a.name AS avatar_name
+      FROM biometric_consents bc
+      LEFT JOIN avatars a ON a.id = bc.avatar_id
+      WHERE bc.tenant_id = ?
+      ORDER BY bc.consented_at DESC
+      LIMIT 50
+    `).all(req.tenant.id);
+
+    return ok(res, {
+      consents: rows.map((r) => ({
+        id: r.id,
+        tenantId: r.tenant_id,
+        avatarId: r.avatar_id,
+        avatarName: r.avatar_name || '',
+        subjectName: r.subject_name,
+        subjectPhoneMasked: maskPhone(r.subject_phone),
+        consentType: r.consent_type,
+        proofHash: r.proof_hash,
+        status: r.status,
+        consentedAt: r.consented_at,
+        revokedAt: r.revoked_at,
+      })),
+    });
+  }));
+
+  router.post('/compliance/biometric-consents', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const subjectName = String(body.subjectName || '').trim();
+    const subjectPhone = String(body.subjectPhone || '').trim();
+    const consentType = ['voice_clone', 'portrait_likeness', 'both'].includes(body.consentType) ? body.consentType : 'both';
+    const declarationText = String(body.declarationText || '').trim();
+    const avatarId = String(body.avatarId || '').trim() || null;
+
+    if (!subjectName) {
+      return fail(res, 400, '请填写本人真实姓名（肖像/声纹权利人）');
+    }
+    if (subjectPhone && !isValidChinaPhone(subjectPhone)) {
+      return fail(res, 400, '授权人手机号格式不正确');
+    }
+    if (declarationText.length < 8) {
+      return fail(res, 400, '请确认完整的 10 秒本人授权声明文案');
+    }
+    if (avatarId) {
+      const av = db.prepare('SELECT id FROM avatars WHERE id = ? AND tenant_id = ?').get(avatarId, req.tenant.id);
+      if (!av) return fail(res, 404, '关联的 AI 形象不存在');
+    }
+
+    const id = newId('bioc');
+    const consentedAt = new Date().toISOString();
+    const proofHash = crypto.createHash('sha256')
+      .update(`${req.tenant.id}|${subjectName}|${subjectPhone}|${consentType}|${declarationText}|${consentedAt}|${req.headers['user-agent'] || ''}`)
+      .digest('hex');
+
+    db.prepare(`
+      INSERT INTO biometric_consents (
+        id, tenant_id, avatar_id, subject_name, subject_phone, consent_type, proof_hash, status, consented_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
+    `).run(id, req.tenant.id, avatarId, subjectName.slice(0, 60), subjectPhone, consentType, proofHash, consentedAt);
+
+    return ok(res, {
+      consent: {
+        id,
+        tenantId: req.tenant.id,
+        avatarId,
+        subjectName: subjectName.slice(0, 60),
+        subjectPhoneMasked: maskPhone(subjectPhone),
+        consentType,
+        proofHash,
+        status: 'active',
+        consentedAt,
+      },
+    }, 201);
+  }));
+
+  router.post('/compliance/biometric-consents/:id/revoke', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const db = getDb();
+    const consentId = req.params.id;
+    const row = db.prepare('SELECT * FROM biometric_consents WHERE id = ? AND tenant_id = ?').get(consentId, req.tenant.id);
+    if (!row) return fail(res, 404, '未找到该授权记录');
+
+    const now = new Date().toISOString();
+    withTransaction((tx) => {
+      tx.prepare("UPDATE biometric_consents SET status = 'revoked', revoked_at = ? WHERE id = ? AND tenant_id = ?")
+        .run(now, consentId, req.tenant.id);
+      if (row.avatar_id) {
+        tx.prepare("UPDATE avatars SET cloned_voice_sample = '', updated_at = ? WHERE id = ? AND tenant_id = ?")
+          .run(now, row.avatar_id, req.tenant.id);
+      }
+    }, db);
+
+    return ok(res, { id: consentId, status: 'revoked', revokedAt: now });
   }));
 
   router.patch('/avatars/:id', wrapAsync(async (req, res) => {
@@ -1989,29 +2401,54 @@ export function createStudioRouter(options = {}) {
     return ok(res, { deleted: true, id: avatarId });
   }));
 
-  // ---------- 10. 商机与线索管理 Leads ----------
+  // ---------- 10. 商机与线索管理 Leads（含 10 分钟公海回收、导购离职交接与每日 08:30 经营早报） ----------
+  function formatLeadWithPool(row) {
+    const base = formatLeadRow(row);
+    const assignedUserId = row.assigned_user_id || null;
+    const isClosed = row.status === 'won' || row.status === 'lost';
+    const poolState = isClosed ? 'closed' : (assignedUserId ? 'claimed' : 'pool');
+    return {
+      ...base,
+      assignedUserId,
+      assignedUserName: row.assigned_user_name || '',
+      claimedAt: row.claimed_at || null,
+      firstContactedAt: row.first_contacted_at || null,
+      reclaimedCount: Number(row.reclaimed_count || 0),
+      poolState,
+    };
+  }
+
   router.get('/leads', wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.tenant.id;
     const statusFilter = String(req.query.status || '').trim();
     const typeFilter = String(req.query.leadType || '').trim();
+    const poolFilter = String(req.query.pool || '').trim();
     const limit = Math.min(Math.max(1, parseInt(req.query.limit || '50', 10) || 50), 200);
 
-    const where = ['tenant_id = ?'];
+    const where = ['l.tenant_id = ?'];
     const params = [tenantId];
     if (VALID_LEAD_STATUSES.has(statusFilter)) {
-      where.push('status = ?');
+      where.push('l.status = ?');
       params.push(statusFilter);
     }
     if (typeFilter) {
-      where.push('lead_type = ?');
+      where.push('l.lead_type = ?');
       params.push(typeFilter);
+    }
+    if (poolFilter === 'unassigned' || poolFilter === 'pool') {
+      where.push("l.assigned_user_id IS NULL AND l.status NOT IN ('won', 'lost')");
+    } else if (poolFilter === 'mine') {
+      where.push('l.assigned_user_id = ?');
+      params.push(req.studioUser.id);
     }
 
     const rows = db.prepare(`
-      SELECT * FROM leads_appointments
+      SELECT l.*, COALESCE(NULLIF(u.nickname, ''), u.phone, '') AS assigned_user_name
+      FROM leads_appointments l
+      LEFT JOIN users u ON u.id = l.assigned_user_id
       WHERE ${where.join(' AND ')}
-      ORDER BY created_at DESC
+      ORDER BY l.created_at DESC
       LIMIT ?
     `).all(...params, limit);
 
@@ -2022,13 +2459,19 @@ export function createStudioRouter(options = {}) {
       GROUP BY status
     `).all(tenantId);
 
-    const stats = { new: 0, contacted: 0, visited: 0, won: 0, lost: 0, total: 0 };
+    const poolCntRow = db.prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM leads_appointments
+      WHERE tenant_id = ? AND assigned_user_id IS NULL AND status NOT IN ('won', 'lost')
+    `).get(tenantId);
+
+    const stats = { new: 0, contacted: 0, visited: 0, won: 0, lost: 0, total: 0, publicPool: Number(poolCntRow?.cnt || 0) };
     for (const s of statRows) {
       if (stats[s.status] !== undefined) stats[s.status] = Number(s.cnt) || 0;
       stats.total += Number(s.cnt) || 0;
     }
 
-    return ok(res, { leads: rows.map(formatLeadRow), stats });
+    return ok(res, { leads: rows.map(formatLeadWithPool), stats });
   }));
 
   router.patch('/leads/:id', wrapAsync(async (req, res) => {
@@ -2044,15 +2487,130 @@ export function createStudioRouter(options = {}) {
     const status = VALID_LEAD_STATUSES.has(body.status) ? body.status : existing.status;
     const note = body.note !== undefined ? String(body.note).trim() : existing.note;
     const now = new Date().toISOString();
+    const firstContactedAt = existing.first_contacted_at
+      || (['contacted', 'visited', 'won'].includes(status) ? now : null);
+    const assignedUserId = existing.assigned_user_id
+      || (['contacted', 'visited', 'won'].includes(status) ? req.studioUser.id : null);
+    const claimedAt = existing.claimed_at || (assignedUserId ? now : null);
 
     db.prepare(`
       UPDATE leads_appointments
-      SET status = ?, note = ?, updated_at = ?
+      SET status = ?, note = ?, assigned_user_id = ?, claimed_at = ?, first_contacted_at = ?, updated_at = ?
       WHERE id = ? AND tenant_id = ?
-    `).run(status, note, now, leadId, tenantId);
+    `).run(status, note, assignedUserId, claimedAt, firstContactedAt, now, leadId, tenantId);
 
-    const updated = db.prepare('SELECT * FROM leads_appointments WHERE id = ? AND tenant_id = ?').get(leadId, tenantId);
-    return ok(res, { lead: formatLeadRow(updated) });
+    const updated = db.prepare(`
+      SELECT l.*, COALESCE(NULLIF(u.nickname, ''), u.phone, '') AS assigned_user_name
+      FROM leads_appointments l
+      LEFT JOIN users u ON u.id = l.assigned_user_id
+      WHERE l.id = ? AND l.tenant_id = ?
+    `).get(leadId, tenantId);
+    return ok(res, { lead: formatLeadWithPool(updated) });
+  }));
+
+  // 抢单认领公海线索（支持老板指派 assigneeUserId）
+  router.post('/leads/:id/claim', wrapAsync(async (req, res) => {
+    const requestedAssignee = String(req.body?.assigneeUserId || '').trim();
+    const canAssignOthers = req.memberRole === 'owner' || req.memberRole === 'operator';
+    const targetUserId = (requestedAssignee && canAssignOthers) ? requestedAssignee : req.studioUser.id;
+    const forceAssign = Boolean(req.body?.force && canAssignOthers);
+    const result = claimLead({
+      tenantId: req.tenant.id,
+      leadId: req.params.id,
+      userId: targetUserId,
+      forceAssign,
+    });
+    return ok(res, result);
+  }));
+
+  // 手动巡检触发 10 分钟试摆线索超时回收至公海
+  router.post('/leads/pool/reclaim', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const timeoutMinutes = req.body?.timeoutMinutes !== undefined
+      ? Math.max(0, Math.min(1440, Number(req.body.timeoutMinutes)))
+      : 10;
+    const result = reclaimStaleLeads({
+      tenantId: req.tenant.id,
+      timeoutMinutes,
+    });
+    return ok(res, result);
+  }));
+
+  // 老板每日 08:30 微信经营早报（预览、历史与一键立即推送）
+  router.get('/briefing/daily', wrapAsync(async (req, res) => {
+    const briefing = buildDailyBriefing(req.tenant.id);
+    const recentDispatches = listRecentBriefings(req.tenant.id, 7);
+    return ok(res, { briefing, recentDispatches });
+  }));
+
+  router.post('/briefing/daily/send', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const force = req.body?.force !== false;
+    const result = await dispatchDailyBriefing(req.tenant.id, { force });
+    return ok(res, result);
+  }));
+
+  // 门店团队管理与导购离职一键资产交接
+  router.get('/staff', wrapAsync(async (req, res) => {
+    const staff = listTenantStaff(req.tenant.id);
+    const handovers = listHandoverLogs(req.tenant.id, 20);
+    return ok(res, { staff, handovers });
+  }));
+
+  router.post('/staff', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const phone = String(body.phone || '').trim();
+    const nickname = String(body.nickname || '').trim();
+    const password = String(body.password || '123456').trim();
+    const role = ['guide', 'operator'].includes(body.role) ? body.role : 'guide';
+
+    if (!isValidChinaPhone(phone)) {
+      return fail(res, 400, '请填写有效的 11 位导购手机号');
+    }
+    if (password.length < 6) {
+      return fail(res, 400, '初始密码至少 6 位');
+    }
+
+    const now = new Date().toISOString();
+    const created = withTransaction((tx) => {
+      let user = tx.prepare('SELECT * FROM users WHERE phone = ?').get(phone);
+      if (!user) {
+        const uid = newId('usr');
+        tx.prepare(`
+          INSERT INTO users (id, phone, password_hash, nickname, avatar_url, is_platform_admin, status, created_at)
+          VALUES (?, ?, ?, ?, '', 0, 'active', ?)
+        `).run(uid, phone, hashPassword(password), nickname || `导购${phone.slice(-4)}`, now);
+        user = tx.prepare('SELECT * FROM users WHERE id = ?').get(uid);
+      }
+      const existedMember = tx.prepare('SELECT * FROM tenant_members WHERE tenant_id = ? AND user_id = ?').get(req.tenant.id, user.id);
+      if (existedMember) {
+        tx.prepare("UPDATE tenant_members SET role = ?, status = 'active' WHERE id = ?").run(role, existedMember.id);
+      } else {
+        tx.prepare(`
+          INSERT INTO tenant_members (id, tenant_id, user_id, role, dealer_tier, dealer_company, status, created_at)
+          VALUES (?, ?, ?, ?, '', '', 'active', ?)
+        `).run(newId('mem'), req.tenant.id, user.id, role, now);
+      }
+      return { userId: user.id, phone: user.phone, nickname: user.nickname || nickname, role, status: 'active' };
+    }, db);
+
+    return ok(res, { member: created }, 201);
+  }));
+
+  router.post('/staff/:userId/handover', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const fromUserId = String(req.params.userId || '').trim();
+    const toUserId = String(req.body?.toUserId || '').trim();
+    const deactivateSource = req.body?.deactivateSource !== false;
+    const reason = String(req.body?.reason || '导购离职一键交接').trim();
+
+    const result = handoverStaffAssets({
+      tenantId: req.tenant.id,
+      fromUserId,
+      toUserId,
+      actorUserId: req.studioUser.id,
+      deactivateSource,
+      reason,
+    });
+    return ok(res, result);
   }));
 
   // ---------- 11. 厂带百店网络 Network ----------
@@ -2320,7 +2878,7 @@ export function createStudioRouter(options = {}) {
       LIMIT 10
     `).all(tenantId);
 
-    // 门店视角：已绑定的上游源头厂
+    // 门店视角：已绑定的上游源头厂（含待一键同步的新增爆款数）
     const upstreamLinks = db.prepare(`
       SELECT
         s.id, s.factory_tenant_id AS factoryTenantId, s.invite_code AS inviteCode,
@@ -2332,10 +2890,29 @@ export function createStudioRouter(options = {}) {
       JOIN tenants t ON t.id = s.factory_tenant_id
       WHERE s.retailer_tenant_id = ?
       ORDER BY s.created_at DESC
-    `).all(tenantId).map((row) => ({
-      ...row,
-      allowedCategories: safeJsonParse(row.allowedCategoriesJson, []),
-    }));
+    `).all(tenantId).map((row) => {
+      const allowedCats = safeJsonParse(row.allowedCategoriesJson, []);
+      let pendingNewCount = 0;
+      if (row.status === 'active') {
+        const unSyncedRows = db.prepare(`
+          SELECT p.id, p.category_id
+          FROM products p
+          WHERE p.tenant_id = ?
+            AND p.status = 'on_sale'
+            AND p.showroom_level = 'public'
+            AND NOT EXISTS (
+              SELECT 1 FROM store_catalog_listings l
+              WHERE l.retailer_tenant_id = ? AND l.source_product_id = p.id
+            )
+        `).all(row.factoryTenantId, tenantId);
+        pendingNewCount = unSyncedRows.filter((p) => isCategoryAllowedByLink(row.allowedCategoriesJson, p.category_id)).length;
+      }
+      return {
+        ...row,
+        allowedCategories: allowedCats,
+        pendingNewCount,
+      };
+    });
 
     // 门店认领商品清单（强制过滤有效授权链 + 上游在售公开款 + 品类许可；绝不返回上游出厂 cost_price_fen；guide 导购同步剥离批发进货价）
     const claimedListings = db.prepare(`
@@ -2498,8 +3075,29 @@ export function createStudioRouter(options = {}) {
       WHERE id = ?
     `).run(defaultMarkupRatio, priceRounding, aiCostPayer, status, linkId);
 
+    // 若下游门店修改默认加价倍率且勾选重算，可同步清理历史手工锁价以统一按新倍率生效
+    let recomputedCount = 0;
+    if (isRetailer && (body.defaultMarkupRatio !== undefined || body.priceRounding !== undefined)) {
+      const now = new Date().toISOString();
+      if (body.clearCustomPrices === true || body.repriceExisting === true) {
+        const upd = db.prepare(`
+          UPDATE store_catalog_listings
+          SET custom_retail_fen = NULL, custom_price_text = '', updated_at = ?
+          WHERE retailer_tenant_id = ? AND factory_tenant_id = ?
+        `).run(now, existing.retailer_tenant_id, existing.factory_tenant_id);
+        recomputedCount = Number(upd.changes || 0);
+      } else {
+        const cntRow = db.prepare(`
+          SELECT COUNT(*) AS cnt FROM store_catalog_listings
+          WHERE retailer_tenant_id = ? AND factory_tenant_id = ? AND (custom_retail_fen IS NULL OR custom_retail_fen <= 0)
+        `).get(existing.retailer_tenant_id, existing.factory_tenant_id);
+        recomputedCount = Number(cntRow?.cnt || 0);
+      }
+    }
+
     const updated = db.prepare('SELECT * FROM tenant_supply_links WHERE id = ?').get(linkId);
     return ok(res, {
+      recomputedCount,
       link: {
         id: updated.id,
         factoryTenantId: updated.factory_tenant_id,
@@ -2512,7 +3110,153 @@ export function createStudioRouter(options = {}) {
     });
   }));
 
+  // 下游门店「一键同步上游厂新增爆款」
+  router.post('/network/links/:linkId/sync-new', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenantId = req.tenant.id;
+    const linkId = req.params.linkId;
+
+    const link = db.prepare(`
+      SELECT s.*, ft.name AS factory_name
+      FROM tenant_supply_links s
+      JOIN tenants ft ON ft.id = s.factory_tenant_id
+      WHERE s.id = ? AND s.retailer_tenant_id = ?
+    `).get(linkId, tenantId);
+
+    if (!link) {
+      return fail(res, 404, '未找到该上游供货关系');
+    }
+    if (link.status !== 'active') {
+      return fail(res, 403, '该上游供货授权已暂停或被撤销，无法同步新品');
+    }
+
+    const candidates = db.prepare(`
+      SELECT p.id, p.name, p.category_id, p.wholesale_price_fen, p.sort_order
+      FROM products p
+      WHERE p.tenant_id = ?
+        AND p.status = 'on_sale'
+        AND p.showroom_level = 'public'
+        AND NOT EXISTS (
+          SELECT 1 FROM store_catalog_listings l
+          WHERE l.retailer_tenant_id = ? AND l.source_product_id = p.id
+        )
+      ORDER BY p.created_at DESC
+    `).all(link.factory_tenant_id, tenantId)
+      .filter((p) => isCategoryAllowedByLink(link.allowed_categories_json, p.category_id));
+
+    const now = new Date().toISOString();
+    const newlyClaimed = [];
+    if (candidates.length > 0) {
+      withTransaction((tx) => {
+        const ins = tx.prepare(`
+          INSERT OR IGNORE INTO store_catalog_listings (
+            id, retailer_tenant_id, factory_tenant_id, source_product_id,
+            is_visible, custom_name, custom_retail_fen, custom_price_text, sort_order, updated_at
+          ) VALUES (?, ?, ?, ?, 1, '', NULL, '', ?, ?)
+        `);
+        for (const p of candidates) {
+          const listingId = newId('lst');
+          const r = ins.run(listingId, tenantId, link.factory_tenant_id, p.id, p.sort_order || 100, now);
+          if (r.changes > 0) {
+            const computedRetailFen = roundPriceFen((Number(p.wholesale_price_fen) || 0) * (Number(link.default_markup_ratio) || 1.8), link.price_rounding || 'end_99');
+            newlyClaimed.push({
+              listingId,
+              sourceProductId: p.id,
+              sourceName: p.name,
+              categoryId: p.category_id,
+              computedRetailFen,
+            });
+          }
+        }
+      }, db);
+    }
+
+    return ok(res, {
+      linkId: link.id,
+      factoryName: link.factory_name,
+      syncedCount: newlyClaimed.length,
+      defaultMarkupRatio: link.default_markup_ratio,
+      priceRounding: link.price_rounding,
+      newlyClaimed,
+    });
+  }));
+
   // ---------- 12. 语音管店 Agent (Human-in-the-Loop) ----------
+  router.post('/voice-admin/transcribe', (req, res, next) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.includes('multipart/form-data')) {
+      return uploadAudio.fields([{ name: 'audio', maxCount: 1 }, { name: 'file', maxCount: 1 }])(req, res, (err) => {
+        if (err) return fail(res, err.status || 400, err.message || '音频上传失败');
+        return next();
+      });
+    }
+    return next();
+  }, wrapAsync(async (req, res) => {
+    const db = getDb();
+    let audioBuffer = null;
+    let mimetype = 'audio/wav';
+    let filename = 'voice.wav';
+
+    const fileObj = req.files?.audio?.[0] || req.files?.file?.[0] || req.file || null;
+    if (fileObj && Buffer.isBuffer(fileObj.buffer) && fileObj.buffer.length > 0) {
+      audioBuffer = fileObj.buffer;
+      mimetype = fileObj.mimetype || mimetype;
+      filename = fileObj.originalname || filename;
+    } else if (req.body?.audioBase64) {
+      const rawB64 = String(req.body.audioBase64 || '').trim();
+      const cleaned = rawB64.includes(',') ? rawB64.split(',')[1] : rawB64;
+      audioBuffer = Buffer.from(cleaned, 'base64');
+      mimetype = String(req.body.mimetype || mimetype);
+      filename = String(req.body.filename || filename);
+    }
+
+    if (!audioBuffer || audioBuffer.length === 0) {
+      return fail(res, 400, '请上传语音录音文件（支持 WAV/MP3/M4A/OGG/WebM）');
+    }
+    if (audioBuffer.length > 10 * 1024 * 1024) {
+      return fail(res, 400, '单段语音不可超过 10MB，建议控制在 30 秒内');
+    }
+
+    // 注入当前租户商品名作为方言识别热词，大幅提升家具款式识别率
+    const hotRows = db.prepare(`
+      SELECT name FROM products WHERE tenant_id = ? AND status != 'draft'
+      ORDER BY updated_at DESC LIMIT 25
+    `).all(req.tenant.id);
+    const hotwords = hotRows.map((r) => String(r.name || '').trim()).filter((n) => n.length >= 2 && n.length <= 16);
+
+    const asr = await transcribeAudioBuffer(audioBuffer, { mimetype, filename, hotwords });
+    if (!asr.ok) {
+      const code = asr.reason === 'ASR_NOT_CONFIGURED' ? 503 : 502;
+      return fail(res, code, asr.error || '语音转写失败，请改用文字输入');
+    }
+
+    const transcript = String(asr.text || '').trim();
+    const autoPreview = req.body?.autoPreview === true
+      || req.body?.autoPreview === '1'
+      || req.body?.autoPreview === 'true'
+      || req.query?.autoPreview === '1';
+
+    let preview = null;
+    if (autoPreview && transcript) {
+      preview = previewVoiceCommand({
+        tenantId: req.tenant.id,
+        actorUserId: req.studioUser.id,
+        commandText: transcript,
+      });
+    }
+
+    return ok(res, {
+      text: transcript,
+      transcript,
+      emptySpeech: !transcript,
+      provider: asr.provider,
+      model: asr.model,
+      format: asr.format,
+      hint: transcript ? '' : '未识别到有效人声，请靠近麦克风重试或直接手输文字指令',
+      ...(preview ? { preview } : {}),
+    });
+  }));
+
   router.post('/voice-admin/preview', wrapAsync(async (req, res) => {
     const commandText = String(req.body?.commandText || req.body?.command || '').trim();
     const preview = previewVoiceCommand({

@@ -57,6 +57,7 @@ import {
 } from '../services/tryon-router.js';
 import { emitRadarEvent } from '../services/notify.js';
 import { buildWatermarkOverlayConfig } from '../services/watermark.js';
+import { deleteCustomerRooms } from '../services/retention-cleanup.js';
 
 const CHAT_MESSAGE_MAX_CHARS = 500;
 const CHAT_HISTORY_MAX_TURNS = 20;
@@ -1684,11 +1685,61 @@ export function createTenantPublicRouter(options = {}) {
     return ok(res, { presets: TRYON_PRESETS });
   }));
 
+  // 批量附加 C 端安全 SKU 列表（严禁暴露 wholesale_price_fen / cost_price_fen）
+  function attachPublicSkusToProducts(db, tenantId, productDtos, { isLeadUnlocked = false, pricingPolicy = {} } = {}) {
+    if (!Array.isArray(productDtos) || productDtos.length === 0) return productDtos;
+    const productIds = [...new Set(productDtos.map((p) => p.productId || p.id).filter(Boolean))];
+    if (productIds.length === 0) return productDtos;
+
+    const placeholders = productIds.map(() => '?').join(',');
+    const rows = db.prepare(`
+      SELECT id, product_id, sku_code, spec_label, attrs_json,
+             length_mm, width_mm, height_mm, retail_price_fen,
+             stock_qty, stock_mode, lead_time_days, sku_image, status
+      FROM product_skus
+      WHERE product_id IN (${placeholders}) AND status = 'active'
+      ORDER BY retail_price_fen ASC, created_at ASC
+    `).all(...productIds);
+
+    const byProd = new Map();
+    for (const r of rows) {
+      if (!byProd.has(r.product_id)) byProd.set(r.product_id, []);
+      byProd.get(r.product_id).push(r);
+    }
+
+    const blindLocked = pricingPolicy.mode === 'l0_blind' && !isLeadUnlocked;
+    return productDtos.map((dto) => {
+      const pid = dto.productId || dto.id;
+      const skuRows = byProd.get(pid) || [];
+      if (dto.showroomLocked) {
+        return { ...dto, skus: [] };
+      }
+      const locked = Boolean(dto.priceLocked || blindLocked);
+      const skus = skuRows.map((s) => ({
+        id: s.id,
+        skuCode: s.sku_code,
+        specLabel: s.spec_label || s.sku_code,
+        attrs: safeJsonParse(s.attrs_json, {}),
+        lengthMm: Number(s.length_mm) || 0,
+        widthMm: Number(s.width_mm) || 0,
+        heightMm: Number(s.height_mm) || 0,
+        retailPriceFen: locked ? null : (Number(s.retail_price_fen) || 0),
+        displayPriceText: locked
+          ? (pricingPolicy.l0Text || '留资解锁直享价')
+          : (Number(s.retail_price_fen) > 0 ? `¥${Math.round(Number(s.retail_price_fen) / 100).toLocaleString('zh-CN')}` : dto.displayPriceText),
+        stockMode: s.stock_mode || 'in_stock',
+        leadTimeDays: Number(s.lead_time_days) || 7,
+        skuImage: s.sku_image || '',
+      }));
+      return { ...dto, skus };
+    });
+  }
+
   // ---------- 2. GET /:slug/products ----------
   router.get('/:slug/products', wrapAsync(async (req, res) => {
     const db = getDb();
     const tenant = req.tenant;
-    const { privacyConfig } = req.tenantParsed;
+    const { privacyConfig, pricingPolicy } = req.tenantParsed;
 
     const category = String(req.query.category || '').trim();
     const q = String(req.query.q || '').trim();
@@ -1711,6 +1762,47 @@ export function createTenantPublicRouter(options = {}) {
       offset,
     });
 
+    const enrichedItems = attachPublicSkusToProducts(db, tenant.id, searchRes.items, {
+      isLeadUnlocked: req.leadUnlocked,
+      pricingPolicy,
+    });
+
+    // 全店各品类总数（SQL 直接聚合，毫秒级撑住 300–2000 SKU 大厂，不受分页 limit 截断）
+    const ownCatRows = db.prepare(`
+      SELECT category_id, COUNT(*) AS cnt
+      FROM products
+      WHERE tenant_id = ? AND status = 'on_sale' AND showroom_level != 'vip_dealer'
+      GROUP BY category_id
+    `).all(tenant.id);
+    const srcCatRows = db.prepare(`
+      SELECT p.category_id, s.allowed_categories_json
+      FROM store_catalog_listings l
+      JOIN tenant_supply_links s
+        ON s.factory_tenant_id = l.factory_tenant_id
+       AND s.retailer_tenant_id = l.retailer_tenant_id
+       AND s.status = 'active'
+      JOIN products p
+        ON p.id = l.source_product_id
+       AND p.status = 'on_sale'
+       AND p.showroom_level = 'public'
+      WHERE l.retailer_tenant_id = ? AND l.is_visible = 1
+    `).all(tenant.id);
+
+    const categoryCounts = { all: 0 };
+    for (const r of ownCatRows) {
+      const c = r.category_id || 'other';
+      const cnt = Number(r.cnt) || 0;
+      categoryCounts[c] = (categoryCounts[c] || 0) + cnt;
+      categoryCounts.all += cnt;
+    }
+    for (const r of srcCatRows) {
+      const allowed = safeJsonParse(r.allowed_categories_json, []);
+      if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(r.category_id)) continue;
+      const c = r.category_id || 'other';
+      categoryCounts[c] = (categoryCounts[c] || 0) + 1;
+      categoryCounts.all += 1;
+    }
+
     const lockedRow = db.prepare(`
       SELECT COUNT(*) AS cnt FROM products
       WHERE tenant_id = ? AND status = 'on_sale' AND showroom_level IN ('passcode', 'vip_dealer')
@@ -1723,9 +1815,17 @@ export function createTenantPublicRouter(options = {}) {
       enabled: Boolean(privacyConfig.watermarkEnabled),
     });
 
+    const hasMore = offset + enrichedItems.length < searchRes.total;
+    const nextOffset = hasMore ? offset + enrichedItems.length : null;
+
     return ok(res, {
-      products: searchRes.items,
+      products: enrichedItems,
       total: searchRes.total,
+      limit,
+      offset,
+      hasMore,
+      nextOffset,
+      categoryCounts,
       watermark,
       passcodeUnlocked: req.passcodeUnlocked,
       hasLockedShowroom,
@@ -1751,7 +1851,11 @@ export function createTenantPublicRouter(options = {}) {
       listing: found.listing,
       passcodeUnlocked: req.passcodeUnlocked,
     });
-    return ok(res, { product: dto });
+    const [withSkus] = attachPublicSkusToProducts(db, req.tenant.id, [dto], {
+      isLeadUnlocked: req.leadUnlocked,
+      pricingPolicy: req.tenantParsed.pricingPolicy,
+    });
+    return ok(res, { product: withSkus });
   }));
 
   // ---------- 3. POST /:slug/unlock-passcode ----------
@@ -1880,7 +1984,7 @@ export function createTenantPublicRouter(options = {}) {
   // ---------- 7. POST /:slug/price-calc ----------
   router.post('/:slug/price-calc', wrapAsync(async (req, res) => {
     const db = getDb();
-    const { productId, fabricGrade = 'A', extraCm = 0, chaiseSide = 'none', modules = [] } = req.body || {};
+    const { productId, skuId = '', fabricGrade = 'A', extraCm = 0, chaiseSide = 'none', modules = [] } = req.body || {};
 
     if (!productId) {
       return fail(res, 400, '请选择要算价的商品');
@@ -1899,8 +2003,28 @@ export function createTenantPublicRouter(options = {}) {
       return fail(res, 403, '该款为私密新品，请先输入展厅口令解锁后再算价');
     }
 
+    // 若指定 skuId，严格从服务端查询该商品归属的真实 SKU 零售价（严禁采信客户端单价）
+    let resolvedBaseFen = found.effectiveRetailFen;
+    let selectedSku = null;
+    if (skuId) {
+      const skuRow = db.prepare(`
+        SELECT id, sku_code, spec_label, retail_price_fen, length_mm, width_mm, height_mm
+        FROM product_skus
+        WHERE id = ? AND product_id = ? AND status = 'active'
+      `).get(String(skuId).trim(), found.product.id);
+      if (skuRow && Number(skuRow.retail_price_fen) > 0) {
+        resolvedBaseFen = Number(skuRow.retail_price_fen);
+        selectedSku = {
+          id: skuRow.id,
+          skuCode: skuRow.sku_code,
+          specLabel: skuRow.spec_label || skuRow.sku_code,
+          lengthMm: Number(skuRow.length_mm) || 0,
+        };
+      }
+    }
+
     const calc = calculateCustomFurniturePrice({
-      basePriceFen: found.effectiveRetailFen,
+      basePriceFen: resolvedBaseFen,
       fabricGrade,
       extraCm,
       chaiseSide,
@@ -1941,6 +2065,7 @@ export function createTenantPublicRouter(options = {}) {
       ...calc,
       productId: found.effectiveProductId,
       productName: found.effectiveName,
+      ...(selectedSku ? { selectedSku } : {}),
       priceLocked: isPriceLocked,
       ...(isPriceLocked
         ? {
@@ -2338,6 +2463,24 @@ export function createTenantPublicRouter(options = {}) {
     const roomType = String(req.body?.roomType || 'living_room').trim();
 
     if (uploadedFile && Buffer.isBuffer(uploadedFile.buffer) && uploadedFile.buffer.length > 0) {
+      const wantConsentLog = req.body?.privacyConsented === true
+        || req.body?.privacyConsented === 'true'
+        || req.body?.privacyConsented === '1';
+      if (wantConsentLog) {
+        try {
+          db.prepare(`
+            INSERT INTO privacy_consent_logs (id, tenant_id, user_id, anon_id, consent_scope, policy_version, consented_at)
+            VALUES (?, ?, ?, ?, 'room_photo_tryon', ?, ?)
+          `).run(
+            newId('priv'),
+            tenant.id,
+            req.customerSession?.userId || null,
+            anonId || '',
+            String(req.body?.policyVersion || 'v1.0').slice(0, 24),
+            new Date().toISOString()
+          );
+        } catch { /* ignore duplicate or non-blocking log error */ }
+      }
       const saved = await saveUploadedRoomAsset({
         db,
         tenant,
@@ -2885,6 +3028,136 @@ export function createTenantPublicRouter(options = {}) {
       shareToken,
       votes: voteResult.votes,
     });
+  }));
+
+  // ---------- 14. 合规闭环：《个保法》客厅照单独同意、我的房间照一键物理删除、外观专利避风港举报 ----------
+  router.post('/:slug/privacy/consent', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const anonId = normalizeAnonId(req.body?.anonId || req.headers['x-anon-id']);
+    const consentScope = String(req.body?.consentScope || 'room_photo_tryon').trim().slice(0, 60) || 'room_photo_tryon';
+    const policyVersion = String(req.body?.policyVersion || 'v1.0').trim().slice(0, 24) || 'v1.0';
+    const id = newId('priv');
+    const consentedAt = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO privacy_consent_logs (id, tenant_id, user_id, anon_id, consent_scope, policy_version, consented_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, req.tenant.id, req.customerSession?.userId || null, anonId || '', consentScope, policyVersion, consentedAt);
+
+    return ok(res, {
+      consent: {
+        id,
+        tenantId: req.tenant.id,
+        consentScope,
+        policyVersion,
+        consentedAt,
+      },
+    }, 201);
+  }));
+
+  router.get('/:slug/privacy/status', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const anonId = normalizeAnonId(req.query?.anonId || req.headers['x-anon-id']);
+    const userId = req.customerSession?.userId || null;
+
+    let consented = false;
+    let lastConsentedAt = null;
+    let roomCount = 0;
+
+    if (userId || anonId) {
+      const conds = ['tenant_id = ?'];
+      const params = [req.tenant.id];
+      if (userId && anonId) {
+        conds.push('(user_id = ? OR anon_id = ?)');
+        params.push(userId, anonId);
+      } else if (userId) {
+        conds.push('user_id = ?');
+        params.push(userId);
+      } else {
+        conds.push('anon_id = ?');
+        params.push(anonId);
+      }
+
+      const lastConsent = db.prepare(`
+        SELECT consented_at FROM privacy_consent_logs
+        WHERE ${conds.join(' AND ')} AND consent_scope = 'room_photo_tryon'
+        ORDER BY consented_at DESC LIMIT 1
+      `).get(...params);
+      consented = Boolean(lastConsent);
+      lastConsentedAt = lastConsent?.consented_at || null;
+
+      const rmRow = db.prepare(`
+        SELECT COUNT(*) AS cnt FROM rooms
+        WHERE ${conds.join(' AND ')} AND image_url LIKE ?
+      `).get(...params, `/uploads/tenants/${req.tenant.id}/%`);
+      roomCount = Number(rmRow?.cnt || 0);
+    }
+
+    return ok(res, {
+      consented,
+      lastConsentedAt,
+      roomCount,
+      retentionDays: Number(req.tenantParsed.privacyConfig.roomRetentionDays) || 90,
+    });
+  }));
+
+  router.delete('/:slug/privacy/my-rooms', wrapAsync(async (req, res) => {
+    const anonId = normalizeAnonId(req.body?.anonId || req.query?.anonId || req.headers['x-anon-id']);
+    const userId = req.customerSession?.userId || null;
+    if (!userId && !anonId) {
+      return fail(res, 400, '缺少访客身份或登录态，无法定位您上传的客厅照片');
+    }
+    const result = deleteCustomerRooms({
+      tenantId: req.tenant.id,
+      userId,
+      anonId,
+      uploadsDir: UPLOADS_DIR,
+    });
+    return ok(res, result);
+  }));
+
+  router.post('/:slug/compliance/ip-takedown', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const complainantName = stripXssPayload(body.complainantName || '').slice(0, 80);
+    const patentNo = stripXssPayload(body.patentNo || '').slice(0, 80);
+    const evidenceSummary = stripXssPayload(body.evidenceSummary || '').slice(0, 500);
+    const rawProductId = String(body.productId || '').trim();
+
+    if (!complainantName || !evidenceSummary) {
+      return fail(res, 400, '请填写权利人名称与初步侵权证据说明');
+    }
+
+    let resolvedProductId = null;
+    if (rawProductId) {
+      const prod = db.prepare('SELECT id FROM products WHERE tenant_id = ? AND (id = ? OR legacy_code = ?) LIMIT 1')
+        .get(req.tenant.id, rawProductId, rawProductId);
+      if (prod) resolvedProductId = prod.id;
+    }
+
+    const id = newId('iptk');
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO ip_takedown_tickets (
+        id, tenant_id, product_id, complainant_name, patent_no, evidence_summary,
+        status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?)
+    `).run(id, req.tenant.id, resolvedProductId, complainantName, patentNo, evidenceSummary, now, now);
+
+    return ok(res, {
+      ticket: {
+        id,
+        tenantId: req.tenant.id,
+        productId: resolvedProductId,
+        complainantName,
+        patentNo,
+        evidenceSummary,
+        status: 'received',
+        slaHours: 24,
+        createdAt: now,
+      },
+      notice: '我们已收到您的外观专利/著作权侵权通知，平台合规团队将在 24 小时内依法核验并处置。',
+    }, 201);
   }));
 
   return router;

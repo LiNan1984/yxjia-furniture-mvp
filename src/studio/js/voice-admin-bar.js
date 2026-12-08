@@ -123,11 +123,17 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
   const state = {
     chipsExpanded: true,
     listening: false,
+    recordingMode: '', // 'speech' | 'media_recorder'
+    recordSec: 0,
     busy: false,
     inputValue: '',
   };
 
   let recognition = null;
+  let mediaRecorder = null;
+  let mediaStream = null;
+  let recordedChunks = [];
+  let recordTimer = null;
   let activeUndoTimer = null;
   let activeUndoEl = null;
 
@@ -497,19 +503,144 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
     }
   }
 
-  function toggleVoiceRecognition() {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
+  function cleanupMediaRecorder() {
+    if (recordTimer) {
+      clearInterval(recordTimer);
+      recordTimer = null;
+    }
+    if (mediaStream) {
+      try { mediaStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+      mediaStream = null;
+    }
+    mediaRecorder = null;
+    recordedChunks = [];
+    state.recordSec = 0;
+  }
+
+  async function uploadAndTranscribeAudio(blob, filename = 'voice.webm') {
+    if (!blob || blob.size === 0) {
+      showToast('录音内容为空，请靠近麦克风重说一次', 'error');
+      return;
+    }
+    state.busy = true;
+    render();
+    showToast('🔊 正在方言转写语音指令…', 'default', 2400);
+    try {
+      const res = await StudioApi.transcribeVoiceAdmin(blob, { filename, autoPreview: true });
+      const transcript = String(res?.text || res?.transcript || '').trim();
+      if (!transcript) {
+        showToast(res?.hint || '没有听清人声，请靠近麦克风重试或直接输入文字', 'default', 3400);
+        return;
+      }
+      state.inputValue = transcript;
+      render();
+      if (res.preview && res.preview.opId) {
+        openRedDiffConfirmModal(res.preview);
+      } else {
+        await submitPreview(transcript);
+      }
+    } catch (err) {
+      showToast(err.message || '语音转写失败，可直接手输文字指令', 'error', 3600);
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  function pickRecorderMimeType() {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+      'audio/wav',
+    ];
+    return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  }
+
+  async function startServerAsrRecording() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      // 极老安卓/无录音能力兜底：触发系统音频选择/录音文件上传并展开快捷芯片
       state.chipsExpanded = true;
       render();
-      showToast('当前浏览器不支持原生麦克风转写，请直接点上方演示指令芯片或手输口语！', 'default', 3400);
+      const fileInput = mountEl?.querySelector('#voice-audio-file-input');
+      if (fileInput) {
+        showToast('当前环境无麦克风录音权限，可直接选择语音文件或点演示指令', 'default', 3200);
+        fileInput.click();
+      } else {
+        showToast('当前浏览器不支持录音，请点上方演示指令或直接打字', 'default', 3200);
+      }
       return;
     }
 
-    if (state.listening && recognition) {
-      try { recognition.stop(); } catch { /* ignore */ }
-      state.listening = false;
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = pickRecorderMimeType();
+      recordedChunks = [];
+      mediaRecorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream);
+
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+      };
+      mediaRecorder.onstop = () => {
+        const type = mediaRecorder?.mimeType || mimeType || 'audio/webm';
+        const ext = type.includes('mp4') ? 'm4a' : (type.includes('ogg') ? 'ogg' : (type.includes('wav') ? 'wav' : 'webm'));
+        const blob = new Blob(recordedChunks, { type });
+        state.listening = false;
+        state.recordingMode = '';
+        cleanupMediaRecorder();
+        render();
+        uploadAndTranscribeAudio(blob, `voice-${Date.now()}.${ext}`);
+      };
+
+      mediaRecorder.start();
+      state.listening = true;
+      state.recordingMode = 'media_recorder';
+      state.recordSec = 0;
       render();
+      showToast('🎙 微信方言录音中…说完再点一次麦克风即可识别', 'default', 2800);
+
+      recordTimer = setInterval(() => {
+        state.recordSec += 1;
+        const micBtn = mountEl?.querySelector('#voice-mic-trigger');
+        if (micBtn) micBtn.setAttribute('data-record-sec', String(state.recordSec));
+        if (state.recordSec >= 25 && mediaRecorder && mediaRecorder.state === 'recording') {
+          try { mediaRecorder.stop(); } catch { /* ignore */ }
+        }
+      }, 1000);
+    } catch {
+      cleanupMediaRecorder();
+      state.listening = false;
+      state.recordingMode = '';
+      state.chipsExpanded = true;
+      render();
+      showToast('未获得麦克风权限，可直接点演示指令芯片或输入文字', 'default', 3200);
+    }
+  }
+
+  function toggleVoiceRecognition() {
+    if (state.listening) {
+      if (state.recordingMode === 'media_recorder' && mediaRecorder && mediaRecorder.state === 'recording') {
+        try { mediaRecorder.stop(); } catch { cleanupMediaRecorder(); state.listening = false; render(); }
+        return;
+      }
+      if (recognition) {
+        try { recognition.stop(); } catch { /* ignore */ }
+      }
+      state.listening = false;
+      state.recordingMode = '';
+      render();
+      return;
+    }
+
+    const ua = String(navigator.userAgent || '');
+    const isWeChatOrMobileWebView = /MicroMessenger|MQQBrowser|UCBrowser/i.test(ua);
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    // 微信内置浏览器或不支持原生 Web Speech API 时，优先走服务端 StepAudio 方言 ASR 录音上传链路
+    if (isWeChatOrMobileWebView || !SpeechRec) {
+      startServerAsrRecording();
       return;
     }
 
@@ -520,12 +651,14 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
 
     recognition.onstart = () => {
       state.listening = true;
+      state.recordingMode = 'speech';
       render();
       showToast('🎙 正在聆听老板指令，说完自动解析…');
     };
     recognition.onresult = (event) => {
       const transcript = event.results?.[0]?.[0]?.transcript || '';
       state.listening = false;
+      state.recordingMode = '';
       if (transcript) {
         state.inputValue = transcript;
         render();
@@ -536,20 +669,24 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
     };
     recognition.onerror = () => {
       state.listening = false;
-      state.chipsExpanded = true;
-      render();
-      showToast('语音识别未获取声音，可直接点演示芯片或手输', 'default');
+      state.recordingMode = '';
+      // 原生 Web Speech 失败（如国产安卓内核假支持）自动回退到服务端 ASR 录音
+      startServerAsrRecording();
     };
     recognition.onend = () => {
-      state.listening = false;
-      render();
+      if (state.recordingMode === 'speech') {
+        state.listening = false;
+        state.recordingMode = '';
+        render();
+      }
     };
 
     try {
       recognition.start();
     } catch {
       state.listening = false;
-      render();
+      state.recordingMode = '';
+      startServerAsrRecording();
     }
   }
 
@@ -567,9 +704,13 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
           </div>
         ` : ''}
         <div class="voice-bar-row">
+          <input type="file" id="voice-audio-file-input" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm" style="display:none;" />
           <button type="button" class="voice-mic-btn${state.listening ? ' listening' : ''}" id="voice-mic-trigger"
-            title="按住或点击说管店指令" aria-label="语音管店麦克风">
-            <svg class="ico"><use href="#i-mic"/></svg>
+            title="${state.listening ? '点击结束录音并转写' : '按住或点击说管店指令（微信内置浏览器支持方言录音转写）'}"
+            aria-label="语音管店麦克风">
+            ${state.listening && state.recordingMode === 'media_recorder'
+              ? `<span style="font-size:11px;font-weight:800;">停</span>`
+              : `<svg class="ico"><use href="#i-mic"/></svg>`}
           </button>
           <input type="text" class="voice-input" id="voice-cmd-input"
             value="${escHtml(state.inputValue)}"
@@ -592,6 +733,11 @@ export function createVoiceAdminBar({ mountEl, getContext, onMutated }) {
 
   function bindEvents() {
     mountEl.querySelector('#voice-mic-trigger')?.addEventListener('click', toggleVoiceRecognition);
+    mountEl.querySelector('#voice-audio-file-input')?.addEventListener('change', (e) => {
+      const f = e.target?.files?.[0];
+      if (f) uploadAndTranscribeAudio(f, f.name || 'voice.wav');
+      if (e.target) e.target.value = '';
+    });
     mountEl.querySelector('#voice-toggle-chips-btn')?.addEventListener('click', () => {
       state.chipsExpanded = !state.chipsExpanded;
       render();

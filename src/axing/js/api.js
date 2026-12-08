@@ -423,6 +423,7 @@ export const api = {
     if (extra.phone) fd.append('phone', extra.phone);
     if (extra.productId) fd.append('productId', extra.productId);
     if (extra.roomType) fd.append('roomType', extra.roomType);
+    if (extra.privacyConsented) fd.append('privacyConsented', '1');
     const anonId = getAnonId();
     if (anonId) fd.append('anonId', anonId);
     const uploadUrl = isMultiTenant ? `${apiPrefix()}/rooms` : '/api/upload/room';
@@ -708,4 +709,21 @@ export const api = {
       throw err;
     }
   },
+
+  // 合规闭环：《个保法》客厅照单独同意 + 查询/一键删除我的房间照 + 外观专利避风港举报
+  recordPrivacyConsent: (consentScope = 'room_photo_tryon', policyVersion = 'v1.0') =>
+    req(`${apiPrefix()}/privacy/consent`, json({ consentScope, policyVersion, anonId: getAnonId() || undefined })),
+  getPrivacyStatus: () => {
+    const anonId = getAnonId();
+    const qs = anonId ? `?anonId=${encodeURIComponent(anonId)}` : '';
+    return req(`${apiPrefix()}/privacy/status${qs}`);
+  },
+  deleteMyRooms: () =>
+    req(`${apiPrefix()}/privacy/my-rooms`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ anonId: getAnonId() || undefined }),
+    }),
+  submitIpTakedown: (payload) =>
+    req(`${apiPrefix()}/compliance/ip-takedown`, json(payload)),
 };

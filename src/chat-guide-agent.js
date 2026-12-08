@@ -150,7 +150,7 @@ export function getChatModelName() {
     process.env.STEP_CHAT_MODEL ||
     process.env.OPENAI_CHAT_MODEL ||
     process.env.ARK_CHAT_MODEL ||
-    (process.env.STEP_API_KEY ? 'step-3.7-flash' : 'doubao-seed-2-1-pro-260628')
+    (process.env.STEP_API_KEY ? 'step-5' : 'doubao-seed-2-1-pro-260628')
   );
 }
 

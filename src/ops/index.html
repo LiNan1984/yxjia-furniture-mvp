@@ -177,6 +177,11 @@
           <svg class="ico"><use href="#ico-ledger"/></svg>
           <span>AI 算力计费账本</span>
         </button>
+        <button type="button" class="nav-item" data-view="compliance">
+          <svg class="ico"><use href="#ico-shield"/></svg>
+          <span>版权避风港与合规</span>
+          <span id="nav-takedown-badge" class="nav-badge" hidden>0</span>
+        </button>
       </nav>
 
       <div class="sidebar-section">
@@ -406,6 +411,55 @@
                 <tbody id="ledger-tbody">
                   <tr>
                     <td colspan="7" class="table-empty">正在加载 AI 算力计费账本…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 外观专利避风港 24h 下架处理台与 90 天隐私留存清理 -->
+        <section id="sec-compliance" class="ops-section" aria-label="外观专利避风港 24h 下架处理台">
+          <div class="panel">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">外观专利避风港 24h 下架处理台（ip_takedown_tickets）</h2>
+                <p class="section-sub">依据《电子商务法》通知-删除规则，24 小时内对涉事商品执行全网极速下架并留痕；同时支持手动触发 90 天过期房间照物理清理</p>
+              </div>
+              <div class="panel__actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="ledger-summary" id="ops-compliance-stats">待处置工单 0 · 生物授权 0 · 隐私同意 0</span>
+                <button id="ops-run-retention-btn" type="button" class="btn btn--outline btn--sm">
+                  🧹 执行 90 天房间照清理
+                </button>
+              </div>
+            </div>
+
+            <form id="ops-create-takedown-form" class="toolbar" style="gap:8px;flex-wrap:wrap;">
+              <select id="tk-tenant-select" class="select-ctrl" aria-label="选择涉事租户" required>
+                <option value="">选择涉事租户…</option>
+              </select>
+              <input id="tk-product-id" type="text" class="select-ctrl" placeholder="涉事商品 ID（选填）" style="min-width:160px;" />
+              <input id="tk-complainant" type="text" class="select-ctrl" placeholder="权利人 / 投诉方名称 *" required style="min-width:160px;" />
+              <input id="tk-patent-no" type="text" class="select-ctrl" placeholder="专利号（如 ZL202530001234.5）" style="min-width:190px;" />
+              <input id="tk-evidence" type="text" class="select-ctrl" placeholder="侵权证据与外观比对摘要 *" required style="flex:1;min-width:200px;" />
+              <button type="submit" class="btn btn--primary btn--sm" id="tk-create-submit">录入侵权工单</button>
+            </form>
+
+            <div class="table-wrap">
+              <table class="ops-table ops-table--compact" id="takedowns-table">
+                <thead>
+                  <tr>
+                    <th>工单编号 / 创建时间</th>
+                    <th>涉事商家 &amp; 商品</th>
+                    <th>权利人 &amp; 专利号</th>
+                    <th>证据摘要</th>
+                    <th>24h SLA / 状态</th>
+                    <th class="col-actions">避风港处置</th>
+                  </tr>
+                </thead>
+                <tbody id="takedowns-tbody">
+                  <tr>
+                    <td colspan="6" class="table-empty">正在加载版权与外观专利避风港工单…</td>
                   </tr>
                 </tbody>
               </table>

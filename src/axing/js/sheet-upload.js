@@ -207,11 +207,53 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
   const roomNameLine = el('p.tiny.muted', { text: '', style: 'margin-top:8px;' });
   panel.appendChild(roomNameLine);
 
+  // 多租户模式下展示《个保法》客厅照上传单独同意勾选（记录到 privacy_consent_logs）
+  const consentKey = ctx.isMultiTenant
+    ? `tenant:${(ctx.tenant && ctx.tenant.tenantSlug) || 'default'}:room-privacy-consent-v1`
+    : '';
+  let privacyAccepted = !ctx.isMultiTenant;
+  if (ctx.isMultiTenant && consentKey) {
+    try { privacyAccepted = localStorage.getItem(consentKey) === '1'; } catch { privacyAccepted = false; }
+  }
+  let consentCheckbox = null;
+  if (ctx.isMultiTenant) {
+    consentCheckbox = el('input', {
+      type: 'checkbox',
+      id: 'ax-room-privacy-consent',
+      style: 'width:18px;height:18px;flex:0 0 auto;margin-top:2px;',
+    });
+    consentCheckbox.checked = privacyAccepted;
+    consentCheckbox.addEventListener('change', async () => {
+      privacyAccepted = Boolean(consentCheckbox.checked);
+      try { localStorage.setItem(consentKey, privacyAccepted ? '1' : '0'); } catch { /* ignore */ }
+      if (privacyAccepted && typeof api.recordPrivacyConsent === 'function') {
+        try {
+          await api.recordPrivacyConsent('room_photo_tryon', 'v1.0');
+        } catch { /* ignore transient error; uploadRoom also passes privacyConsented=1 */ }
+      }
+    });
+    panel.appendChild(el('label', {
+      style: 'display:flex;align-items:flex-start;gap:8px;margin-top:12px;padding:10px 12px;border-radius:12px;background:var(--c-brand-soft,#F7F4EF);border:1px solid var(--c-stone,#D9D4CD);font-size:12.5px;line-height:1.55;cursor:pointer;',
+    }, [
+      consentCheckbox,
+      el('span', {
+        text: '【单独同意】我同意将本次上传的客厅实拍图仅用于本展厅境内合规 AI 家具试摆预览，超 90 天自动物理销毁，且可在「我的」页随时一键彻底删除。',
+      }),
+    ]));
+  }
+
   const camInput = fileInput(true, (f) => handleFile(f));
   const albumInput = fileInput(false, (f) => handleFile(f));
-  const camBtn = el('label.btn.btn--apricot.btn--lg.btn--block', {}, [icon('camera'), '拍一张客厅照', camInput]);
-  const albumBtn = el('label.btn.btn--lg.btn--block', {}, [icon('image'), '从相册选择', albumInput]);
-  panel.appendChild(el('div.stack--sm', { style: 'margin-top:16px;' }, [camBtn, albumBtn]));
+  const guardConsentClick = (e) => {
+    if (ctx.isMultiTenant && !privacyAccepted) {
+      e.preventDefault();
+      ctx.toast('请先勾选上方《客厅照片隐私处理单独同意》后再上传自家客厅照');
+      if (consentCheckbox) consentCheckbox.focus();
+    }
+  };
+  const camBtn = el('label.btn.btn--apricot.btn--lg.btn--block', { onclick: guardConsentClick }, [icon('camera'), '拍一张客厅照', camInput]);
+  const albumBtn = el('label.btn.btn--lg.btn--block', { onclick: guardConsentClick }, [icon('image'), '从相册选择', albumInput]);
+  panel.appendChild(el('div.stack--sm', { style: 'margin-top:12px;' }, [camBtn, albumBtn]));
 
   const roomRow = el('div.row', { hidden: true }, [
     el('button.btn.btn--ghost.grow', { text: '↻ 重新拍照', style: 'min-height:44px;', onclick: () => camInput.click() }),
@@ -336,6 +378,7 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
       const data = await api.uploadRoom(uploaded, {
         phone: ctx.state.phone,
         productId: ctx.state.productId,
+        privacyConsented: ctx.isMultiTenant ? privacyAccepted : false,
       });
       ctx.roomFile = uploaded;
       ctx.setState({ roomUrl: data.url, roomName: '我家客厅' });
