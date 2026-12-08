@@ -1,261 +1,88 @@
-# 银杏家具 MVP
+# 银杏家具 · 多租户家具 AI 导购平台（`yxjia-mvp`）
 
-> 面向爸妈能用的家具电商 — 银杏家具 · 时光不负此行
+> 从陕西柞水「银杏家具」单店 MVP 演进为**「任意家具厂家可 30 秒自助入驻、3 分钟打造专属双轨品牌 AI 导购形象、支持上游源头厂一键授权下游百店加价换肤」的多租户家具 AI 导购平台**，同时 100% 向下兼容既有银杏主站与阿杏导购入口。
 
-店铺：**陕西省商洛市柞水县乾佑街道 农机路河西**
-电话：**13359140982**
-主营：沙发 / 柜子 / 床 / 餐桌 / 各类家具
+---
 
-## 一句话定位
+## 一、我在哪体验？（线上地址 + 本地一键启动）
 
-「**发张照片，沙发先搬进你家**」——顾客把客厅照片发过来，店家用 AI 把店里沙发合成进顾客家客厅，满意再来店里试坐。
+### 1. 线上公开体验（推荐直接点开）
 
-## 技术栈
+线上服务已部署于 **`https://yxjia.harness-agent.app`**：
 
-- 后端：Node.js + Express（纯 JSON 文件存储，零数据库）
-- 前端：原生 HTML + CSS + JS（无 React / 无 Tailwind / 无构建步骤）
-- AI 试摆：twofishai `gpt-image-2`（multipart/form-data → base64 返回）
-- 测试：pytest（23 个）+ Playwright（36 个）= **59 个测试**
-- 运行端口：**3000**
+| 体验场景 | 线上直达入口 | 账号 / 口令 / 体验亮点 |
+|---|---|---|
+| **C 端白标展厅（亲民县城体验店）** | https://yxjia.harness-agent.app/s/yinxing | 免登录 · 暖绘本 IP「阿杏」· 已认领佛山慕野 1.85× 换肤款（C 端零原厂名与底价泄露）、异步客厅试摆、卷帘对比、领小样/防呆选配确认单 |
+| **C 端白标展厅（高定去萌源头厂）** | https://yxjia.harness-agent.app/s/longjiang-muye | 私密新品馆口令 **`8899`** · 高定主理人肖像「林主编」+ 招商经理「陈经理」· L0 盲态保密价 · 动态防盗水印 |
+| **C 端白标展厅（东方器物实木厂）** | https://yxjia.harness-agent.app/s/nankang-songhe | 免登录 · 实木大匠「鲁大匠」+ 售后量尺管家「阿明」 |
+| **B 端商家工作台 & IP 形象工坊** | https://yxjia.harness-agent.app/studio/ | 支持**顶部一键切换 3 家示范店**，或点击「30 秒自助开厂/开店」注册全新租户：<br>• 银杏店：`13359140982` / `123456`<br>• 佛山慕野厂：`13900008888` / `123456`（邀请码 `MUYE2026`）<br>• 南康松鹤厂：`13900006666` / `123456`（邀请码 `SONGHE2026`） |
+| **公域找厂广场** | https://yxjia.harness-agent.app/mall/ | 按产业带筛选认证源头厂 + AI 找厂 Top 3 匹配（与 `/s/:slug` 私域单向隔离） |
+| **平台超管运营后台** | https://yxjia.harness-agent.app/ops/ | 演示超管：`13800000001` / `ops123456`（登录页支持一键填入） |
+| **既有兼容入口** | https://yxjia.harness-agent.app/<br>https://yxjia.harness-agent.app/axing | 银杏家具老主站与阿杏 AI 助手兼容入口 |
 
-## 3 分钟部署
+---
+
+### 2. 本地 30 秒体验（零外部数据库依赖）
+
+环境要求：**Node.js ≥ 22**（内置 `node:sqlite`，开箱即用）。
 
 ```bash
-# 1. 装依赖（一个 express，外加 multer 解析 multipart）
+git clone https://github.com/LiNan1984/yxjia-furniture-mvp.git
+cd yxjia-furniture-mvp
 npm install
-
-# 2. 启动（端口 3000）
-npm start               # 生产模式
-npm run dev             # 开发模式（node --watch，自动重载）
-
-# 3. 跑测试
-source .venv/bin/activate && python3 -m pytest tests/   # pytest 23 个
-npx playwright test                                       # Playwright 36 个
+npm start
 ```
 
-启动后访问：
+启动后默认监听 **`http://127.0.0.1:3000`**（自动初始化 `data/platform.sqlite` 与 3 家示范租户）：
+- 商家工作台：<http://127.0.0.1:3000/studio>
+- 银杏独立展厅：<http://127.0.0.1:3000/s/yinxing>
+- 佛山慕野展厅：<http://127.0.0.1:3000/s/longjiang-muye>（私密馆口令 `8899`）
+- 南康松鹤展厅：<http://127.0.0.1:3000/s/nankang-songhe>
+- 公域找厂广场：<http://127.0.0.1:3000/mall>
+- 平台超管后台：<http://127.0.0.1:3000/ops>
 
-- 首页：<http://127.0.0.1:3000/>
-- 顾客登录：<http://127.0.0.1:3000/login>
-- 我的订单：<http://127.0.0.1:3000/my-orders>
-- 家具详情：<http://127.0.0.1:3000/product/sofa-1>
-- 在线试摆：<http://127.0.0.1:3000/tryon>
-- 下单页：<http://127.0.0.1:3000/checkout/sofa-1>
-- 订单详情：<http://127.0.0.1:3000/order/O12345678>
-- **后台登录**：<http://127.0.0.1:3000/admin>（账号 `admin` / 密码 `123456`）
+---
 
-## 完整功能清单
+## 二、核心能力全景
 
-### A. 公开页面（顾客侧）
+1. **C 端白标独立展厅 (`/s/:slug`)**：
+   - HSL 防丑动态色板、双轨多态品牌 IP（亲民萌系 / 高定去萌主理人肖像 / 东方器物大匠）、100% 私域隔离（零 `/mall` 倒流）。
+   - 异步客厅 AI 试摆（含卷帘对比、AI 尺寸提示、GB 45438-2025 显/隐式标识、内容寻址缓存）、家庭群投票长图、领小样 / 视频看车间 / 贵妃位防呆选配确认单。
+   - 多 SKU 规格矩阵联动算价、L0 保密价与私密新品馆口令解锁、服务端分页检索（支撑 300–2000 SKU 大厂）、《个保法》上传单独同意与一键物理删除房间照。
+2. **B 端手机优先工作台 (`/studio`)**：
+   - **30 秒自助开厂/开店**：含 `#FF0000` 实时美学防丑钳位预览。
+   - **4 通道极速上新 & AI 棚拍重生**：支持连选多图（可选一键抠除车间杂物变影棚主图）、微信合并转发拆解、CSV/表格批量导入、单款多 SKU 矩阵精细编辑。
+   - **3 分钟 5 步品牌 IP 形象工坊**：生成主立绘 + 6 态情绪动作包 + 6 方言音色，支持真人肖像/声纹本人 10 秒授权留痕。
+   - **厂带百店一键加价换肤网络**：上游发邀请码 + 脱敏爆款试摆热度榜；下游 3 秒认领换肤、一键同步上游新增爆款、调整默认加价倍率（C 端彻底抹除原厂名与批发底价）。
+   - **语音管店 Agent**：支持微信内置浏览器方言录音转写兜底 + 红色边界 Diff 安全确认卡 + 高危丢零降幅预警 + 30 秒原子撤销。
+   - **防丢单与经营留存**：老板每日 08:30 微信经营早报、10 分钟试摆线索超时回流公海、导购离职一键资产交接（瞬时吊销原会话）。
+3. **平台超管运营后台 (`/ops`)**：
+   - 5 项实时经营与算力毛利 KPI、入驻审核/挂起/恢复、年付套餐切换、`+200` 算力加油包充值、`usage_ledger` 计费账本审计与 CSV 导出、外观专利避风港 24h 一键下架台与 90 天过期房间照清理。
 
-| 路径 | 功能 |
-|------|------|
-| `/` | 首页 + 6 款家具 + 三步流程 |
-| `/product/:id` | 家具详情 |
-| `/checkout/:id` | 下单页 |
-| `/order/:id` | 订单详情 |
-| `/tryon` | 在线试摆（旧版占位） |
-| `/login` | 顾客手机号 + 验证码登录（验证码固定 123456） |
-| `/my-orders` | 我的订单（按登录手机号） |
+---
 
-### B. 后台管理（店主侧）
+## 三、技术栈与测试门禁
 
-入口 `/admin`（登录页）：
-
-| 子页 | 功能 |
-|------|------|
-| `/admin/index` | 后台首页（4 个功能块大字入口） |
-| `/admin/product` | A. 上传商品图（商品名 + 价格 + 尺寸 + 分类 + 文件） |
-| `/admin/room` | B. 上传顾客客厅图 |
-| `/admin/tryon` | C. AI 试摆（选客厅图 + 沙发商品 → 调 twofishai） |
-| `/admin/orders` | D. 订单列表（按时间倒序，一键拨号） |
-
-每个按钮 ≥ 64px 高，红色大字错误提示，固定电话栏。
-
-## 环境变量
-
-| 变量 | 默认 | 说明 |
-|------|------|------|
-| `PORT` | `3000` | 监听端口 |
-| `TWO_FISH_API_KEY` | （空） | twofishai 的 gpt-image-2 API key。未设置时 `/api/tryon/ai` 进入兜底分支，保存顾客原图 |
-| `ADMIN_USER` | `admin` | 后台账号（MVP，硬编码 `admin/123456`） |
-| `ADMIN_PASSWORD` | `123456` | 后台密码（正式上线务必改） |
-
-## API 文档
-
-所有响应使用统一包装 `{success: true, data: {...}}` 或 `{success: false, error: "..."}`。
-
-### 产品
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/api/products` | 获取所有产品（含 store 元信息） |
-| GET | `/api/products/:id` | 获取单个产品 |
-
-### 订单
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/api/orders` | 获取所有订单 |
-| GET | `/api/orders/:phone` | 按手机号查询订单（O 前缀自动按 ID 查询） |
-| POST | `/api/orders` | 创建订单（需 `name` + `phone` + `productId`） |
-
-### 顾客用户系统
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| POST | `/api/auth/send-code` | 入参 `{phone}` 返回 `{ok}`（验证码固定 123456） |
-| POST | `/api/auth/login` | 入参 `{phone, code}` 返回 `{ok, token, user}`（首次登录自动创建用户） |
-| POST | `/api/auth/logout` | 清 session |
-| GET | `/api/auth/me` | 返回当前登录用户 |
-| GET | `/api/users/:id/uploads` | 仅本人或 admin 可查 |
-
-### 上传（multipart/form-data）
-
-| 方法 | 路径 | 字段 | 说明 |
-|------|------|------|------|
-| POST | `/api/upload/room` | `file`（顾客客厅图） | 保存到 `uploads/rooms/{uuid}.{ext}` |
-| POST | `/api/upload/product-image` | `file` + `name` + `price` + `size` + `category` | 上传后追加到 products.json |
-| POST | `/api/tryon/ai` | `room`（file）+ `sofa`（file）+ `productId` | 调 twofishai gpt-image-2，返回 base64 + 保存到 `uploads/compositions/` |
-
-**`/api/tryon/ai` 响应示例**：
-
-```json
-{
-  "success": true,
-  "data": {
-    "ok": true,
-    "product": { "..." },
-    "compositionUrl": "/uploads/compositions/composition-1234.jpg",
-    "compositionBase64": "data:image/jpeg;base64,...",
-    "aiError": null,
-    "message": "AI 试摆成功"
-  }
-}
-```
-
-失败兜底：`compositionUrl: null`，保存顾客原图到 `uploads/compositions/fallback-*.jpg`。
-
-### 后台登录
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| POST | `/api/admin/login` | 入参 `{username, password}` 返回 `{ok, token}`（设 cookie） |
-
-## 数据存储
-
-- 产品：`data/products.json`（`{store, products}`，运行时追加）
-- 订单：`data/orders.json`（`{orders}`，POST 时 `unshift` 到头部）
-- 用户：`data/users.json`（`{users}`，自动注册）
-- 上传文件：`uploads/{products,rooms,compositions}/{uuid}.{ext}`
-
-无数据库，零运维。备份 = `cp data/*.json uploads/ backup/`。
-
-## 部署到 Render.com（推荐，3 分钟）
-
-1. 把仓库推到 GitHub
-2. 登录 Render → New → Web Service → 连仓库
-3. Render 会自动读 `render.yaml`：
-   - Build Command: `npm install`
-   - Start Command: `node src/server.js`
-   - Health Check: `/`
-4. 在 Environment 里填：
-   - `TWO_FISH_API_KEY` = 你的 codex key
-   - `ADMIN_PASSWORD` = 强密码
-5. 等 2 分钟拿到 `https://xxx.onrender.com`
-
-## 部署到 Cloudflare Pages + Workers
-
-`wrangler.toml` 已写好，Pages Functions 跑后端或 Workers 转发 API 都可以。
+- **后端**：Node 22 + Express 4 + 原生 `node:sqlite` WAL（23 张表），附带生产级 [PostgreSQL 16 + pgvector + RLS DDL](file:///Users/linan/Desktop/aicode/peilian/yxjia-mvp/src/platform/db/schema.postgres.sql) 与 [SQLite → PG16 迁移工具](file:///Users/linan/Desktop/aicode/peilian/yxjia-mvp/src/platform/db/migrate-sqlite-to-pg.mjs)。
+- **AI 能力**：StepFun Step Plan（`step-5` 双协议 + `stepaudio-2.5-asr` 方言语音转写 + StepAudio 3 Realtime）、火山方舟 Seedream / 阿里百炼（国内合规生图路由）。
+- **前端**：零前端框架（原生 ES Module + CSS 变量主题 + Three.js 本地 vendor）。
 
 ```bash
-npx wrangler pages deploy src
+# 1. 全仓语法门禁
+find src miniapp scripts tests/golden-100-eval.mjs -type f \( -name '*.js' -o -name '*.mjs' \) -not -path '*/vendor/*' -print0 | xargs -0 -n1 node --check
+
+# 2. Golden 100 黄金测试集（100 条真实痛点，3.8s）
+node tests/golden-100-eval.mjs
+
+# 3. 多租户 + P1/P2 全链路 Playwright 套件（务必 --workers=1）
+./node_modules/.bin/playwright test tests/p1-p2-features.test.js tests/golden-100.test.js tests/phase0-fixes.test.js tests/platform-e2e.test.js --workers=1 --reporter=line
 ```
 
-## Docker 部署
+---
 
-`Dockerfile` 已写好（node:22-alpine）：
+## 四、配套文档
 
-```bash
-docker build -t yxjia-mvp .
-docker run -p 3000:3000 \
-  -e TWO_FISH_API_KEY=sk-... \
-  -e ADMIN_PASSWORD=xxx \
-  -v $PWD/data:/app/data \
-  -v $PWD/uploads:/app/uploads \
-  yxjia-mvp
-```
-
-## 测试覆盖
-
-```
-pytest 23 passed (84s)
-playwright 36 passed (0.7s)
-─────────────────────────────
-59 tests total
-```
-
-| 套件 | 用例数 | 覆盖内容 |
-|------|--------|----------|
-| pytest test_01-05 | 5 | 老人视角原有 5 个核心 flow |
-| pytest test_06 | 18 | admin 登录 / 用户注册 / 上传 / AI 试摆 / 权限隔离 |
-| Playwright | 36 | 4 个公开 HTML + 6 款商品 + 订单 CRUD + tryon + 静态资源 |
-
-## 目录结构
-
-```
-yxjia-mvp/
-├── data/
-│   ├── products.json     # 6 款产品 + 运行时追加
-│   ├── orders.json       # 订单列表
-│   ├── users.json        # 用户表
-│   └── uploads.json      # 上传元数据表
-├── public/
-│   └── images/           # 静态图片目录
-├── src/
-│   ├── server.js         # Express 服务
-│   ├── index.html        # 首页
-│   ├── product.html      # 家具详情
-│   ├── checkout.html     # 下单页
-│   ├── order.html        # 订单详情
-│   ├── tryon.html        # 在线试摆
-│   ├── login.html        # 顾客登录
-│   ├── my-orders.html    # 我的订单
-│   └── admin/            # 后台管理
-│       ├── login.html    # /admin 登录页
-│       ├── index.html    # 4 块功能入口
-│       ├── product.html  # A. 上传商品
-│       ├── room.html     # B. 上传客厅图
-│       ├── tryon.html    # C. AI 试摆
-│       └── orders.html   # D. 订单列表
-├── tests/
-│   ├── test_01_browse.py     # 首页可见
-│   ├── test_02_call_button.py # 拨号按钮
-│   ├── test_03_browse_products.py # 浏览
-│   ├── test_04_order_flow.py # 下单 flow
-│   ├── test_05_api.py        # API 创建订单
-│   ├── test_06_admin_user_system.py # 后台 + 用户 + 上传 + 试摆
-│   ├── api.test.js           # Playwright 36 用例
-│   └── conftest.py
-├── uploads/                  # 运行时上传文件
-│   ├── products/
-│   ├── rooms/
-│   └── compositions/
-├── Dockerfile
-├── render.yaml
-├── wrangler.toml
-├── .dockerignore
-├── package.json
-├── playwright.config.js
-├── pytest.ini
-└── README.md
-```
-
-## 后续路线图
-
-- [ ] 真短信通道替换固定 123456 验证码
-- [ ] 后台 admin 密码改环境变量
-- [ ] 订单状态机（待联系 / 已联系 / 已下单 / 已完成）
-- [ ] 微信扫码直接发图
-- [ ] 上传图片 WebP 自动压缩
-- [ ] 顾客上传历史可视化
+- 工程交接与架构总览：[docs/HANDOFF-20261208-多租户平台与黄金百测迭代.md](file:///Users/linan/Desktop/aicode/peilian/yxjia-mvp/docs/HANDOFF-20261208-多租户平台与黄金百测迭代.md)
+- 市场与产品蓝图：[docs/市场调研与多租户平台化迭代蓝图.md](file:///Users/linan/Desktop/aicode/peilian/yxjia-mvp/docs/市场调研与多租户平台化迭代蓝图.md)
+- 长期战略调研（2027–2029）：[docs/长期演进与护城河战略调研-2027-2029.md](file:///Users/linan/Desktop/aicode/peilian/yxjia-mvp/docs/长期演进与护城河战略调研-2027-2029.md)
+- 单店原生技术细节：[CLAUDE.md](file:///Users/linan/Desktop/aicode/peilian/yxjia-mvp/CLAUDE.md)
