@@ -1,13 +1,6 @@
-// chat-composer.js — 阿杏底部输入栏（交互规范 §2-2 / §1-1）。
-//
-// 分工：本文件只管「用户怎么把意图递出来」——打字、回车、点发送、点相册、点声波、点更多。
-// 「发出去之后发生什么」（上屏 / 流式 / 停止生成 / 兜底话术）全部在 chat-core.js，
-// 这样任何 view 都能通过 ctx.chat.send() 复用同一条链路，不会各写一套导致
-// 「点了 chip 只有用户气泡、没有 AI 回复」这种半截对话（P3）。
-//
-// DOM 与样式由 index.html + axing.css/chat.css 提供；本文件不引三方依赖、不 import three。
-// 照片大小/类型的校验归 sheet-upload.js（浮窗自己那套 15MB），这里不再重复一道——
-// 同一条链路两处上限不一致，顾客只会看到「同一张照片有时能传有时不能」。
+// chat-composer.js — 底部语音优先输入栏 + ＋ 快捷服务抽屉。
+// 分工：本文件管用户意图入口（打字/发送/相册/语音/快捷成交工具）；
+// 消息上屏、流式渲染、成交三卡全部由 chat-core.js 承接。
 
 export function initComposer(ctx) {
   const input = document.getElementById('composerInput');
@@ -15,8 +8,10 @@ export function initComposer(ctx) {
   const imgBtn = document.getElementById('composerImage');
   const voiceBtn = document.getElementById('composerVoice');
   const plusBtn = document.getElementById('composerPlus');
-  if (!input || !sendBtn || !imgBtn) return;      // 壳未就绪时不装，避免整页脚本挂掉
+  const menuEl = document.getElementById('composerMenu');
+  if (!input || !sendBtn || !imgBtn) return;
 
+  const { el, icon } = ctx.ui;
   const DEFAULT_PLACEHOLDER = input.placeholder || '发消息或按住说话…';
   input.dataset.basePh = DEFAULT_PLACEHOLDER;
   const cleanups = [];
@@ -25,9 +20,6 @@ export function initComposer(ctx) {
     cleanups.push(() => node.removeEventListener(evt, fn));
   };
 
-  // 有字 → 显示发送、收起图片按钮；清空 → 反过来。
-  // .ax-composer__btn{display:flex}（类选择器）会盖掉 UA 的 [hidden]{display:none}，
-  // 所以这里必须显式写内联 display，两个按钮才能真正隐/显（踩过的坑）。
   const setHidden = (node, hidden) => {
     node.hidden = hidden;
     node.style.display = hidden ? 'none' : '';
@@ -38,44 +30,125 @@ export function initComposer(ctx) {
     setHidden(imgBtn, hasText);
   };
 
+  const closeMenu = () => {
+    if (menuEl) menuEl.hidden = true;
+  };
+
+  const buildMenu = () => {
+    if (!menuEl) return;
+    const items = [
+      {
+        ico: 'camera',
+        label: '拍客厅照试摆',
+        run: () => { closeMenu(); ctx.openUpload(); },
+      },
+      {
+        ico: 'swatch',
+        label: '免费领皮布小样',
+        run: () => {
+          closeMenu();
+          if (ctx.chat && ctx.chat.openConversionCard) ctx.chat.openConversionCard('swatch_sample');
+        },
+      },
+      {
+        ico: 'video',
+        label: '预约视频看车间',
+        run: () => {
+          closeMenu();
+          if (ctx.chat && ctx.chat.openConversionCard) ctx.chat.openConversionCard('factory_live_walk');
+        },
+      },
+      {
+        ico: 'sliders',
+        label: '贵妃位防呆确认单',
+        run: () => {
+          closeMenu();
+          if (ctx.chat && ctx.chat.openConversionCard) ctx.chat.openConversionCard('spec_confirm_sheet');
+        },
+      },
+      {
+        ico: 'mic',
+        label: '语音直接问',
+        run: () => { closeMenu(); ctx.go('view-voice'); },
+      },
+      {
+        ico: 'font',
+        label: ctx.isElderlyMode && ctx.isElderlyMode() ? '恢复标准字号' : '大字长辈模式',
+        run: () => {
+          closeMenu();
+          if (ctx.toggleElderlyMode) {
+            ctx.toggleElderlyMode();
+            ctx.toast(ctx.isElderlyMode() ? '已开启大字长辈模式' : '已切换回标准字号');
+          }
+        },
+      },
+    ];
+    menuEl.replaceChildren(...items.map((it) => el('button.ax-plus-item', {
+      type: 'button',
+      role: 'menuitem',
+      onclick: it.run,
+    }, [icon(it.ico), el('span', { text: it.label })])));
+  };
+
   // ---------- 发送：统一走 chat-core ----------
   const submit = () => {
+    closeMenu();
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
     syncSendVisibility();
-    input.focus();                                // 保持焦点，方便老人连着问
+    input.focus();
     ctx.chat.send(text);
   };
 
   on(input, 'input', syncSendVisibility);
+  on(input, 'focus', closeMenu);
   on(input, 'keydown', (e) => {
-    // 回车即发送；isComposing 保证输入法组字过程中的回车不触发
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); }
   });
   on(sendBtn, 'click', submit);
 
-  // ---------- 声波：跳全屏语音页（语音本身就是另一种聊天模态） ----------
-  // 交互规范 §1-1：MVP 语音导购有独立全屏 view-voice，
-  // 「语音不离开 Chat」是远期目标。
-  if (voiceBtn) on(voiceBtn, 'click', () => ctx.go('view-voice'));
+  // ---------- 声波：跳语音导购 ----------
+  if (voiceBtn) on(voiceBtn, 'click', () => { closeMenu(); ctx.go('view-voice'); });
 
-  // ---------- 图片：直接开上传浮窗，不自己弹系统相册 ----------
-  // 交互规范 §1-2：上传客厅照的三个入口（首页上传卡 / Composer 相册键 / AI 回复的「拍照试摆」）
-  // 统一进同一个浮窗，由浮窗提供「拍一张 / 从相册选择 / 示例房间」。
-  // 曾经这里自己弹系统相册，有两个后果：① 顾客取消选择就是一次完全没反馈的空点
-  // （老人会以为手机坏了）；② 看不到示例房间——没照片的顾客被直接堵死。
-  if (imgBtn) on(imgBtn, 'click', () => ctx.openUpload());
+  // ---------- 图片：统一开上传底部浮窗 ----------
+  if (imgBtn) on(imgBtn, 'click', () => { closeMenu(); ctx.openUpload(); });
 
-  // ---------- ＋：更多功能占位 ----------
-  if (plusBtn) on(plusBtn, 'click', () => ctx.toast('更多功能还在来的路上～'));
+  // ---------- ＋：展开快捷成交与适老服务抽屉 ----------
+  if (plusBtn) {
+    on(plusBtn, 'click', (e) => {
+      e.stopPropagation();
+      if (!menuEl) { ctx.openUpload(); return; }
+      const willOpen = menuEl.hidden;
+      if (willOpen) buildMenu();
+      menuEl.hidden = !willOpen;
+    });
+  }
+
+  on(document, 'click', (e) => {
+    if (!menuEl || menuEl.hidden) return;
+    if (menuEl.contains(e.target) || (plusBtn && plusBtn.contains(e.target))) return;
+    closeMenu();
+  });
+
+  // 切换页面或品牌更新时同步状态
+  cleanups.push(ctx.on('view:changed', closeMenu));
+  cleanups.push(ctx.on('brand:updated', (brand) => {
+    const avName = (brand && brand.avatar && brand.avatar.name) || '阿杏';
+    input.setAttribute('aria-label', `跟${avName}说话`);
+    if (brand && brand.isMultiTenant) {
+      const ph = `问${avName}款式、尺寸，或点左侧语音…`;
+      input.dataset.basePh = ph;
+      if (!input.readOnly) input.placeholder = ph;
+    }
+  }));
 
   // ---------- Composer 隐藏时收起软键盘 ----------
-  // data-composer 由 app.js 按 view 切换；非 tab 页面（语音/3D…）输入框失焦，避免键盘顶着表单
   const phone = document.getElementById('phone');
   if (phone && typeof MutationObserver === 'function') {
     const mo = new MutationObserver(() => {
       if (phone.dataset.composer !== 'on' && document.activeElement === input) input.blur();
+      if (phone.dataset.composer !== 'on') closeMenu();
     });
     mo.observe(phone, { attributes: true, attributeFilter: ['data-composer'] });
     cleanups.push(() => mo.disconnect());
@@ -84,6 +157,6 @@ export function initComposer(ctx) {
   syncSendVisibility();
 
   return function cleanup() {
-    cleanups.forEach((fn) => { try { fn(); } catch { /* 忽略单个解绑异常 */ } });
+    cleanups.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
   };
 }

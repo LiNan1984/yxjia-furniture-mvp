@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F7F4EF" />
+  <title>商家工作台 · 家具 AI 展厅与品牌形象工坊</title>
+  <link rel="stylesheet" href="/studio/css/studio.css" />
+</head>
+<body>
+  <!-- 内联轻量 SVG 图标集（零外部依赖） -->
+  <svg width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-radar" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.5 2.5"/>
+        <path d="M12 12l5.8-5.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-box" viewBox="0 0 24 24">
+        <path d="M4 7.5 12 3.5l8 4v9l-8 4-8-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="M4 7.5 12 11.5l8-4M12 11.5v9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24">
+        <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <circle cx="19" cy="18.5" r="1.3" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-network" viewBox="0 0 24 24">
+        <circle cx="12" cy="5.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <circle cx="5.5" cy="18" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <circle cx="18.5" cy="18" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M10.8 7.8 6.8 15.6M13.2 7.8l4 7.8M8.2 18h7.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24">
+        <path d="M12 3.2 5 6v5.8c0 4.6 3 7.8 7 9 4-1.2 7-4.4 7-9V6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="M9.2 12.2 11.2 14.2 15.2 9.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24">
+        <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      </symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24">
+        <rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24">
+        <path d="M6.2 3.8h3.1l1.5 3.8-2.1 1.5a11.2 11.2 0 0 0 5.8 5.8l1.5-2.1 3.8 1.5v3.1a2 2 0 0 1-2.2 2A16.2 16.2 0 0 1 4.2 6a2 2 0 0 1 2-2.2z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="i-qr" viewBox="0 0 24 24">
+        <rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="14" y="3.5" width="6.5" height="6.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="3.5" y="14" width="6.5" height="6.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="6" y="6" width="1.6" height="1.6" fill="currentColor"/>
+        <rect x="16.5" y="6" width="1.6" height="1.6" fill="currentColor"/>
+        <rect x="6" y="16.5" width="1.6" height="1.6" fill="currentColor"/>
+        <path d="M14 14h2.5v2.5H14zM18 14h2.5v2.5H18zM14 18h2.5v2.5H14zM18 18h2.5v2.5H18z" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24">
+        <path d="M8 7H4v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M4.5 11A7.5 7.5 0 1 1 7 18.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M14 4h6v6M10 14L20 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24">
+        <path d="M10 17l-5-5 5-5M5 12h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M14 5h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="i-send" viewBox="0 0 24 24">
+        <path d="M4 11.5L20 5l-6.2 15-2.6-5.8z" fill="currentColor"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <!-- 启动加载态 -->
+  <div id="boot-screen" class="boot-screen" aria-live="polite">
+    <div class="boot-card">
+      <div class="boot-mark">家</div>
+      <div class="boot-title">家具 AI 展厅 · 商家工作台</div>
+      <div class="boot-sub">正在校验您的门店会话…</div>
+    </div>
+  </div>
+
+  <!-- 1. 自助入驻与登录壳 -->
+  <section id="auth-shell" class="auth-shell" hidden>
+    <div class="auth-wrap">
+      <header class="auth-brand">
+        <div class="auth-brand__badge">家具产业带 · 多租户 AI 展厅工作台</div>
+        <h1 class="auth-brand__title">3 分钟拥有专属品牌 AI 导购与 24 小时手机展厅</h1>
+        <p class="auth-brand__desc">专为源头家具厂与终端体验店设计：像发朋友圈一样上新、一键保密批发底价、厂带百店加价换肤、一句话语音管店。</p>
+      </header>
+
+      <!-- 一键体验演示切换栏 -->
+      <div class="demo-bar" aria-label="一键体验示范工厂与门店">
+        <div class="demo-bar__head">
+          <span class="demo-bar__eyebrow">⚡ 零门槛一键体验 · 3 类真实标杆样板</span>
+          <span class="demo-bar__hint">点击即秒进对应工作台</span>
+        </div>
+        <div class="demo-grid" id="auth-demo-grid">
+          <button type="button" class="demo-chip" data-demo-slug="yinxing">
+            <span class="demo-chip__dot" style="background:#C8A86B"></span>
+            <span class="demo-chip__main">
+              <strong>银杏家具·县城店</strong>
+              <small>亲民阿杏 · 现货引流 + 已认领慕野厂库</small>
+            </span>
+          </button>
+          <button type="button" class="demo-chip" data-demo-slug="longjiang-muye">
+            <span class="demo-chip__dot" style="background:#8B6F5C"></span>
+            <span class="demo-chip__main">
+              <strong>佛山龙江·慕野高定厂</strong>
+              <small>去萌主理人 · L0盲价 · 8899私密馆</small>
+            </span>
+          </button>
+          <button type="button" class="demo-chip" data-demo-slug="nankang-songhe">
+            <span class="demo-chip__dot" style="background:#6B4E3D"></span>
+            <span class="demo-chip__main">
+              <strong>江西南康·松鹤实木厂</strong>
+              <small>东方大匠印章 · 黑胡桃双角色矩阵</small>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 登录 / 注册双 Tab 卡片 -->
+      <div class="auth-card">
+        <div class="seg-tabs" role="tablist" aria-label="登录或自助开店">
+          <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-auth-mode="login">老板登录</button>
+          <button type="button" class="seg-tab" role="tab" aria-selected="false" data-auth-mode="register">30 秒自助开厂 / 开店</button>
+        </div>
+
+        <!-- 登录表单 -->
+        <form id="login-form" class="auth-form" autocomplete="on">
+          <div class="field">
+            <label for="login-phone">老板手机号</label>
+            <input id="login-phone" name="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="请输入 11 位手机号（如 13900008888）" required />
+          </div>
+          <div class="field">
+            <label for="login-password">登录密码</label>
+            <input id="login-password" name="password" type="password" placeholder="请输入登录密码（演示账号默认 123456）" required />
+          </div>
+          <div id="login-error" class="form-alert" hidden></div>
+          <button type="submit" class="btn btn--primary btn--full btn--lg" id="login-submit-btn">进入商家工作台</button>
+          <p class="form-foot-hint">
+            演示账号快捷参考：银杏 <code>13359140982</code> · 慕野 <code>13900008888</code> · 松鹤 <code>13900006666</code>（密码均为 <code>123456</code>）
+          </p>
+        </form>
+
+        <!-- 30 秒自助开厂/开店注册表单 -->
+        <form id="register-form" class="auth-form" hidden>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="reg-phone">老板手机号 *</label>
+              <input id="reg-phone" name="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号" required />
+            </div>
+            <div class="field">
+              <label for="reg-password">设置密码 *</label>
+              <input id="reg-password" name="password" type="password" minlength="6" placeholder="至少 6 位" required />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="reg-name">厂家 / 门店名称 *</label>
+            <input id="reg-name" name="name" type="text" maxlength="40" placeholder="例如：佛山龙江·云栖原创软体厂" required />
+          </div>
+
+          <div class="field">
+            <label for="reg-slug">专属展厅链接名（英文/数字/连字符）*</label>
+            <div class="slug-input-wrap">
+              <span class="slug-prefix">/s/</span>
+              <input id="reg-slug" name="slug" type="text" maxlength="32" placeholder="yunqi-sofa" required />
+            </div>
+            <div class="slug-preview">展厅预览地址：<strong id="reg-slug-preview">.../s/your-shop</strong></div>
+          </div>
+
+          <div class="field">
+            <label>经营角色类型 *</label>
+            <div class="role-pills" id="reg-type-pills">
+              <label class="role-pill active">
+                <input type="radio" name="tenantType" value="factory" checked />
+                <strong>源头家具厂</strong>
+                <small>建源头库 · 授权下游门店</small>
+              </label>
+              <label class="role-pill">
+                <input type="radio" name="tenantType" value="retailer" />
+                <strong>终端体验店</strong>
+                <small>卖现货 + 认领厂库换肤</small>
+              </label>
+              <label class="role-pill">
+                <input type="radio" name="tenantType" value="hybrid" />
+                <strong>厂店一体</strong>
+                <small>前店零售 + 后厂招商</small>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="reg-belt">所在产业带</label>
+              <select id="reg-belt" name="industryBelt">
+                <option value="佛山龙江">佛山龙江（软体/意式极简）</option>
+                <option value="江西南康">江西南康（实木/黑胡桃）</option>
+                <option value="苏州蠡口">苏州蠡口（全品家居卖场）</option>
+                <option value="河北香河">河北香河（北方实木/软体）</option>
+                <option value="成都崇州">成都崇州（西南定制软体）</option>
+                <option value="本地县城">本地县城实体体验店</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="reg-city">所在城市</label>
+              <input id="reg-city" name="city" type="text" maxlength="24" placeholder="如：佛山市顺德区" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>品牌强调色种子（自带美学防丑钳位）</label>
+            <div class="seed-picker-row">
+              <input id="reg-seed" name="seedHex" type="color" value="#C8A86B" class="color-swatch-input" />
+              <div class="seed-presets" id="reg-seed-presets">
+                <button type="button" class="seed-dot active" data-seed="#C8A86B" style="--dot:#C8A86B" title="银杏暖金"></button>
+                <button type="button" class="seed-dot" data-seed="#8B6F5C" style="--dot:#8B6F5C" title="慕野陶褐"></button>
+                <button type="button" class="seed-dot" data-seed="#6B4E3D" style="--dot:#6B4E3D" title="松鹤胡桃"></button>
+                <button type="button" class="seed-dot" data-seed="#4F7C74" style="--dot:#4F7C74" title="青瓷莫兰迪"></button>
+                <button type="button" class="seed-dot" data-seed="#B84B3E" style="--dot:#B84B3E" title="朱砂陶土"></button>
+                <button type="button" class="seed-dot" data-seed="#FF0000" style="--dot:#FF0000" title="测防丑：大红自动转陶土"></button>
+              </div>
+              <div class="seed-preview-chip" id="reg-seed-preview">防丑钳位中</div>
+            </div>
+          </div>
+
+          <div id="register-error" class="form-alert" hidden></div>
+          <button type="submit" class="btn btn--primary btn--full btn--lg" id="register-submit-btn">立即开通我的 AI 独立展厅</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 主工作台壳（手机单手友好 + 桌面优雅双栏） -->
+  <div id="studio-shell" class="studio-shell" hidden>
+    <!-- 桌面端左侧固定导航栏 -->
+    <aside class="studio-sidebar" aria-label="工作台侧边导航">
+      <div class="sidebar-brand">
+        <div class="sidebar-brand__logo" id="side-tenant-logo">家</div>
+        <div class="sidebar-brand__info">
+          <div class="sidebar-brand__name" id="side-tenant-name">加载中…</div>
+          <div class="sidebar-brand__meta" id="side-tenant-meta">多租户 AI 展厅</div>
+        </div>
+      </div>
+
+      <a id="side-preview-link" class="btn btn--accent btn--full sidebar-preview-btn" href="/s/yinxing" target="_blank" rel="noopener">
+        <svg class="ico"><use href="#i-eye"/></svg>
+        <span>👀 预览我的专属展厅</span>
+      </a>
+
+      <nav class="sidebar-nav" role="tablist" aria-label="工作台模块导航">
+        <button type="button" class="side-nav-item active" data-tab="leads">
+          <svg class="ico"><use href="#i-radar"/></svg>
+          <span>首页雷达</span>
+          <span class="nav-badge" id="side-badge-leads" hidden>0</span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="products">
+          <svg class="ico"><use href="#i-box"/></svg>
+          <span>商品上新</span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="avatars">
+          <svg class="ico"><use href="#i-spark"/></svg>
+          <span>AI 形象工坊</span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="network">
+          <svg class="ico"><use href="#i-network"/></svg>
+          <span>厂带百店</span>
+        </button>
+        <button type="button" class="side-nav-item" data-tab="settings">
+          <svg class="ico"><use href="#i-shield"/></svg>
+          <span>店铺与保密</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-demo-box">
+        <div class="sidebar-demo-box__title">⚡ 切换示范工厂体验</div>
+        <div class="sidebar-demo-list">
+          <button type="button" class="sidebar-demo-btn" data-demo-slug="yinxing">银杏·县城体验店</button>
+          <button type="button" class="sidebar-demo-btn" data-demo-slug="longjiang-muye">龙江·慕野高定厂</button>
+          <button type="button" class="sidebar-demo-btn" data-demo-slug="nankang-songhe">南康·松鹤实木厂</button>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-user" id="side-user-info">—</div>
+        <button type="button" class="btn btn--ghost btn--sm" id="side-logout-btn">
+          <svg class="ico"><use href="#i-logout"/></svg>
+          <span>退出</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 右侧主体区（移动端占满全屏） -->
+    <div class="studio-workspace">
+      <!-- 顶部栏 -->
+      <header class="studio-topbar">
+        <div class="topbar-left">
+          <div class="topbar-shop-row">
+            <span class="topbar-dot" id="top-tenant-dot"></span>
+            <h2 class="topbar-shop-name" id="top-tenant-name">商家工作台</h2>
+            <span class="role-tag" id="top-tenant-type">门店</span>
+          </div>
+          <div class="topbar-sub" id="top-tenant-slug">/s/yinxing</div>
+        </div>
+        <div class="topbar-actions">
+          <select id="top-demo-select" class="demo-switcher-select" aria-label="一键切换演示门店">
+            <option value="">切换样板…</option>
+            <option value="yinxing">银杏·县城店</option>
+            <option value="longjiang-muye">龙江·慕野厂</option>
+            <option value="nankang-songhe">南康·松鹤厂</option>
+          </select>
+          <a id="top-preview-link" class="btn btn--primary btn--sm top-preview-btn" href="/s/yinxing" target="_blank" rel="noopener">
+            <span>👀 预览展厅</span>
+          </a>
+          <button type="button" class="icon-btn mobile-only" id="top-logout-btn" title="退出登录" aria-label="退出登录">
+            <svg class="ico"><use href="#i-logout"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 新厂注册成功欢迎条（注册后展示可一键打开独立展厅） -->
+      <div id="onboarding-banner" class="onboarding-banner" hidden></div>
+
+      <!-- 主滚动视图区 -->
+      <main id="studio-main" class="studio-main">
+        <!-- Tab 1: 首页雷达（含 4 块极简总览 + 实时客户意向雷达） -->
+        <section id="view-leads" class="tab-view active" data-view="leads">
+          <div id="overview-kpis" class="kpi-grid" aria-label="今日经营总览"></div>
+          <div id="leads-mount"></div>
+        </section>
+
+        <!-- Tab 2: 商品上新 -->
+        <section id="view-products" class="tab-view" data-view="products" hidden>
+          <div id="products-mount"></div>
+        </section>
+
+        <!-- Tab 3: AI 形象工坊 -->
+        <section id="view-avatars" class="tab-view" data-view="avatars" hidden>
+          <div id="avatars-mount"></div>
+        </section>
+
+        <!-- Tab 4: 厂带百店 -->
+        <section id="view-network" class="tab-view" data-view="network" hidden>
+          <div id="network-mount"></div>
+        </section>
+
+        <!-- Tab 5: 店铺与保密 -->
+        <section id="view-settings" class="tab-view" data-view="settings" hidden>
+          <div id="settings-mount"></div>
+        </section>
+      </main>
+
+      <!-- 常驻底部「语音管店 Agent 条」挂载容器 -->
+      <div id="voice-admin-bar" class="voice-admin-bar" aria-label="语音管店助手"></div>
+
+      <!-- 移动端固定底部 5 Tab 栏 -->
+      <nav class="studio-tabbar" role="tablist" aria-label="工作台底部菜单">
+        <button type="button" class="tabbar-item active" data-tab="leads">
+          <span class="tabbar-ico-wrap">
+            <svg class="ico"><use href="#i-radar"/></svg>
+            <span class="tabbar-badge" id="tab-badge-leads" hidden>0</span>
+          </span>
+          <span>首页雷达</span>
+        </button>
+        <button type="button" class="tabbar-item" data-tab="products">
+          <svg class="ico"><use href="#i-box"/></svg>
+          <span>商品上新</span>
+        </button>
+        <button type="button" class="tabbar-item" data-tab="avatars">
+          <svg class="ico"><use href="#i-spark"/></svg>
+          <span>AI 形象</span>
+        </button>
+        <button type="button" class="tabbar-item" data-tab="network">
+          <svg class="ico"><use href="#i-network"/></svg>
+          <span>厂带百店</span>
+        </button>
+        <button type="button" class="tabbar-item" data-tab="settings">
+          <svg class="ico"><use href="#i-shield"/></svg>
+          <span>店铺保密</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- 全局模态框 / 抽屉挂载点 -->
+  <div id="modal-root" class="modal-root" hidden aria-modal="true" role="dialog"></div>
+
+  <!-- 全局通知与 30 秒撤销条挂载点 -->
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="/studio/js/studio-app.js"></script>
+</body>
+</html>

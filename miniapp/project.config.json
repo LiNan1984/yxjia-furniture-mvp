@@ -1,0 +1,93 @@
+{
+  "description": "家具 AI 导购多租户平台 — Phase 2 一码多店微信小程序工程配置",
+  "packOptions": {
+    "ignore": [
+      {
+        "value": "README.md",
+        "type": "file"
+      },
+      {
+        "value": ".eslintrc.js",
+        "type": "file"
+      }
+    ],
+    "include": []
+  },
+  "setting": {
+    "bundle": false,
+    "userConfirmedBundleSwitch": false,
+    "urlCheck": true,
+    "scopeDataCheck": false,
+    "coverView": true,
+    "es6": true,
+    "postcss": true,
+    "compileHotReLoad": false,
+    "lazyloadPlaceholderEnable": false,
+    "preloadBackgroundData": false,
+    "minified": true,
+    "autoAudits": false,
+    "newFeature": false,
+    "uglifyFileName": false,
+    "uploadWithSourceMap": true,
+    "useIsolateContext": true,
+    "nodeModules": false,
+    "enhance": true,
+    "useMultiFrameRuntime": true,
+    "showShadowRootInWxmlPanel": true,
+    "packNpmManually": false,
+    "enableEngineNative": false,
+    "packNpmRelationList": [],
+    "minifyWXSS": true,
+    "showES6CompileOption": false,
+    "minifyWXML": true,
+    "babelSetting": {
+      "ignore": [],
+      "disablePlugins": [],
+      "outputPath": ""
+    },
+    "useCompilerPlugins": false
+  },
+  "compileType": "miniprogram",
+  "libVersion": "3.5.5",
+  "appid": "wx_REPLACE_WITH_PLATFORM_APPID",
+  "projectname": "furniture-ai-store-miniapp",
+  "miniprogramRoot": "./",
+  "condition": {
+    "miniprogram": {
+      "list": [
+        {
+          "name": "银杏家具 · 太阳码进入(H5展厅)",
+          "pathName": "pages/store/store",
+          "query": "scene=t_yinxing",
+          "launchMode": "default",
+          "scene": 1047
+        },
+        {
+          "name": "银杏家具 · 原生语音拍照壳",
+          "pathName": "pages/store/store",
+          "query": "slug=yinxing&mode=native",
+          "launchMode": "default",
+          "scene": 1047
+        },
+        {
+          "name": "佛山龙江慕野 · 太阳码锁店",
+          "pathName": "pages/store/store",
+          "query": "scene=t_longjiang-muye",
+          "launchMode": "default",
+          "scene": 1047
+        },
+        {
+          "name": "南康松鹤实木 · 原生模式",
+          "pathName": "pages/store/store",
+          "query": "scene=t_nankang-songhe~dealer&mode=native",
+          "launchMode": "default",
+          "scene": 1047
+        }
+      ]
+    }
+  },
+  "editorSetting": {
+    "tabIndent": "insertSpaces",
+    "tabSize": 2
+  }
+}

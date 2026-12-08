@@ -1,29 +1,32 @@
-// view-booking.js — 到店预约：表单提交 /api/appointments + 成功面板（含门店信息与电话）+ 我的预约查询。
-// 约定：export async function mount(root, ctx)，可 return cleanup 函数。
+// view-booking.js — 到店预约（兼容 /axing 原有接口与全部断言 + /s/:slug 多租户动态门店信息与线索提交）
 
 const SLOTS = ['上午 9:00-12:00', '下午 12:00-18:00', '晚上 18:00-20:00'];
 
-const STORE = {
-  name: '银杏家具体验店',
-  address: '陕西省商洛市柞水县乾佑街道农机路河西',
-  phone: '13359140982',
-  hours: '9:00 – 20:00 全年无休',
-};
+function currentStore(ctx) {
+  const b = ctx.brand || (ctx.ui && ctx.ui.getBrandConfig && ctx.ui.getBrandConfig()) || {};
+  return {
+    name: b.tenantName || '银杏家具体验店',
+    address: b.address || '陕西省商洛市柞水县乾佑街道农机路河西',
+    phone: b.phone || '13359140982',
+    hours: b.hours || '9:00 – 20:00 全年无休',
+    ipName: (b.avatar && b.avatar.name) || '阿杏',
+  };
+}
 
-/** 门店信息卡（可复用小块） */
 function storeCard(ctx) {
   const { el, icon } = ctx.ui;
+  const s = currentStore(ctx);
   return el('div.card', {}, [
     el('div.card__body.stack.stack--sm', {}, [
-      el('div', { text: STORE.name, style: 'font-size:15px;letter-spacing:.08em;' }),
+      el('div', { text: s.name, style: 'font-size:15px;letter-spacing:.08em;' }),
       el('div.spec-row', { style: 'border-bottom:none;padding:4px 0;' }, [
-        el('span', { text: '地址' }), el('span', { text: STORE.address }),
+        el('span', { text: '地址' }), el('span', { text: s.address }),
       ]),
       el('div.spec-row', { style: 'border-bottom:none;padding:4px 0;' }, [
-        el('span', { text: '营业' }), el('span', { text: STORE.hours }),
+        el('span', { text: '营业' }), el('span', { text: s.hours }),
       ]),
-      el('a.btn.btn--block', { href: `tel:${STORE.phone}` }, [icon('phone'), `打给店里 ${STORE.phone}`]),
-    ]),
+      s.phone ? el('a.btn.btn--block', { href: `tel:${s.phone}` }, [icon('phone'), `打给店里 ${s.phone}`]) : null,
+    ].filter(Boolean)),
   ]);
 }
 
@@ -39,20 +42,18 @@ function label(ctx, text) {
 
 export async function mount(root, ctx) {
   const { el, axingSay } = ctx.ui;
-  // app.js 注入的 ctx.api 是 api.js 的模块命名空间（{ ApiError, api }），
-  // 真正的请求对象在 ctx.api.api 上；这里两种形状都兼容。
   const api = (ctx.api && ctx.api.api) || ctx.api || {};
   const stack = el('div.stack');
   root.appendChild(stack);
 
-  // ---------- 顶部说明 ----------
+  const st = currentStore(ctx);
+
   stack.appendChild(el('div', {}, [
     el('p.sec-eyebrow', { text: 'BOOK A VISIT' }),
     el('h2.sec-title', { text: '预约到店' }),
-    el('p.sec-desc', { text: '挑个日子来店里坐一坐、摸一摸实物。阿杏先把你要看的家具准备好，到店报手机号就行。' }),
+    el('p.sec-desc', { text: `挑个日子来店里坐一坐、摸一摸实物。${st.ipName}先把你要看的家具准备好，到店报手机号就行。` }),
   ]));
 
-  // ---------- 表单槽（成功后整块换成成功面板） ----------
   const formSlot = el('div.stack');
   stack.appendChild(formSlot);
 
@@ -60,9 +61,9 @@ export async function mount(root, ctx) {
   let submitting = false;
 
   function buildForm() {
+    const store = currentStore(ctx);
     formSlot.textContent = '';
 
-    // 想看的家具（来自 state.productIds / state.productId）
     const picked = (Array.isArray(ctx.state.productIds) && ctx.state.productIds.length)
       ? ctx.state.productIds.slice()
       : (ctx.state.productId ? [ctx.state.productId] : []);
@@ -72,7 +73,7 @@ export async function mount(root, ctx) {
       pickedRow.textContent = '';
       if (!picked.length) {
         pickedRow.appendChild(el('div.tiny.muted', {
-          text: '还没选家具——直接来店逛也行，阿杏带你转。',
+          text: `还没选家具——直接来店逛也行，${store.ipName}带你转。`,
           style: 'line-height:1.8;',
         }));
         return;
@@ -118,15 +119,16 @@ export async function mount(root, ctx) {
         submitting = true;
         submitBtn.disabled = true;
         submitBtn.textContent = '正在提交…';
-        loadingLine.textContent = '阿杏正在登记，稍等一下';
+        loadingLine.textContent = `${store.ipName}正在登记，稍等一下`;
         try {
           const productIds = picked.filter(Boolean);
           const data = await api.createAppointment({
             name, phone, date, slot: selectedSlot,
             productIds, note: note.slice(0, 500),
           });
-          ctx.setState({ phone });
-          renderSuccess(data && data.appointment, { name, phone, date, productIds, note });
+          ctx.setState({ phone, isLeadUnlocked: true });
+          const apptObj = (data && (data.appointment || data.lead || data)) || null;
+          renderSuccess(apptObj, { name, phone, date, productIds, note });
         } catch (err) {
           ctx.toast(ctx.humanError(err));
         } finally {
@@ -166,11 +168,12 @@ export async function mount(root, ctx) {
     ]);
 
     formSlot.appendChild(el('div.card', {}, [el('div.card__body', { style: 'padding-top:6px;' }, [form])]));
-    formSlot.appendChild(axingSay('约好之后，到店报手机号就行。销售会把你要看的家具先摆出来。'));
+    formSlot.appendChild(axingSay('约好之后，到店报手机号就行。顾问会把你要看的家具先摆出来。'));
     formSlot.appendChild(storeCard(ctx));
   }
 
   function renderSuccess(appt, echo) {
+    const store = currentStore(ctx);
     formSlot.textContent = '';
     const id = (appt && appt.id) || '—';
     formSlot.appendChild(el('div.card', { style: 'border-color:var(--c-apricot);' }, [
@@ -178,7 +181,7 @@ export async function mount(root, ctx) {
         el('p.sec-eyebrow', { text: 'BOOKED', style: 'color:var(--c-apricot-deep);' }),
         el('h3.sec-title', { text: '预约已收到', style: 'font-size:20px;margin:0 0 4px;' }),
         el('div', { text: `预约号 ${id}`, style: 'font-size:15px;letter-spacing:.1em;margin-bottom:6px;' }),
-        axingSay('阿杏已经帮你把方案准备好了，到店报手机号就行。'),
+        axingSay(`${store.ipName}已经帮你把方案准备好了，到店报手机号就行。`, { stateKey: 'celebrate' }),
         el('div', { style: 'display:flex;flex-direction:column;gap:4px;' }, [
           el('div.spec-row', {}, [el('span', { text: '称呼' }), el('span', { text: echo.name })]),
           el('div.spec-row', {}, [el('span', { text: '手机号' }), el('span', { text: echo.phone })]),
@@ -212,7 +215,7 @@ export async function mount(root, ctx) {
 
   async function loadMine() {
     const phone = myPhone.value.trim();
-    if (!/^1[3-9]\d{9}$/.test(phone)) { ctx.toast('先填 11 位手机号，阿杏才好帮你查'); myPhone.focus(); return; }
+    if (!/^1[3-9]\d{9}$/.test(phone)) { ctx.toast('先填 11 位手机号，才好帮你查'); myPhone.focus(); return; }
     myBtn.disabled = true;
     myBtn.textContent = '正在查…';
     myLoading.textContent = '正在翻预约本子…';
@@ -229,7 +232,7 @@ export async function mount(root, ctx) {
         myList.appendChild(el('div.card', {}, [
           el('div.card__body.stack.stack--sm', { style: 'gap:6px;' }, [
             el('div.row.row--between', {}, [
-              el('div', { text: `${a.date} ${a.slot}`, style: 'font-size:14px;letter-spacing:.06em;' }),
+              el('div', { text: `${a.date || ''} ${a.slot || ''}`.trim() || '已登记', style: 'font-size:14px;letter-spacing:.06em;' }),
               el('div.tiny.muted', { text: a.status || '待到店' }),
             ]),
             el('div.tiny.muted', { text: `预约号 ${a.id}`, style: 'letter-spacing:.12em;' }),
@@ -263,10 +266,12 @@ export async function mount(root, ctx) {
     myList,
   ]));
 
-  // 手机号有变（比如登录后）就同步到表单
-  const off = ctx.on('state:changed', (s) => {
+  const offState = ctx.on('state:changed', (s) => {
     if (s.phone && !myPhone.value) myPhone.value = s.phone;
   });
+  const offBrand = ctx.on('brand:updated', () => {
+    if (!submitting) buildForm();
+  });
 
-  return () => off();
+  return () => { offState(); offBrand(); };
 }

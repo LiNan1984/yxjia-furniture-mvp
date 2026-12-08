@@ -1,17 +1,6 @@
-// sheet-upload.js — 阿杏 · 上传客厅照（底部浮窗，交互规范 §1-2 / §5-2）
-// 约定：openUploadSheet / closeUploadSheet 管浮窗开合；mountUploadSheetBody 管内容，返回 cleanup。
-//
-// 为什么从全屏 view 改成底部浮窗：上传客厅照的入口有三个（首页上传卡 / Composer 相册键 /
-// AI 回复里的「拍照试摆」），而内容又重（预览 + 相机 + 相册 + 示例房间 + 拍照提示）。
-// 做成全屏 view 会让人「离开对话」——实测顾客在 #view-upload 里发消息看不到自己那条（P2）。
-// 浮窗从底部推入 0.15s、最高 724px、超出滚动、蒙版/下拉取消（喜豆 spec §1-2）。
-//
-// 关键契约（与原 view-upload.js 完全一致）：
-// 选中的房间文件统一挂 ctx.roomFile（拍照 / 相册 / 示例房间三条路径都挂），
-// 同时 ctx.setState({ roomUrl, roomName }) 供上游展示与「直接去试摆」使用。
+// sheet-upload.js — 上传客厅照（底部浮窗，交互规范 §1-2 / §5-2）
+// 修复手势文案矛盾（下拉收起）+ 底部隐私承诺 + 3 套常见户型样板间 3 秒直达试摆。
 
-/** app.js 目前把 api.js 的命名空间（{ ApiError, api }）注入 ctx.api，
- *  这里兼容「包装器」和「命名空间」两种形状，壳改回去也不用动 view。 */
 function resolveApi(ctx) {
   const a = (ctx && ctx.api) || {};
   const wrapped = a.api;
@@ -19,13 +8,18 @@ function resolveApi(ctx) {
   return typeof a.products === 'function' ? a : wrapped || a;
 }
 
-const MAX_EDGE = 1600;          // 长边压到 1600（合成足够，上传快）
+const MAX_EDGE = 1600;
 const MAX_BYTES = 15 * 1024 * 1024;
 
-// ---------------------------------------------------------------- 浮窗开合
+export const MODEL_ROOMS = [
+  { id: 'model-cream-2br', name: '奶油小两居', url: '/images/default-room.jpg', presetHint: '奶油暖光' },
+  { id: 'model-wood-3br', name: '原木刚需三居', url: '/images/default-room.jpg', presetHint: '自然日光' },
+  { id: 'model-modern-hall', name: '现代大横厅', url: '/images/default-room.jpg', presetHint: '极简客厅' },
+];
 
-let bodyCleanup = null;         // mountUploadSheetBody 返回的 cleanup（内容只建一次）
-let shellBound = false;         // 蒙版 / Esc / 下拉把手只绑一次
+// ---------------------------------------------------------------- 浮窗开合
+let bodyCleanup = null;
+let shellBound = false;
 
 function sheetNodes() {
   return {
@@ -36,7 +30,6 @@ function sheetNodes() {
   };
 }
 
-/** 确保内容已挂进 #sheetPanel。懒挂：首次打开才建，之后复用同一份 DOM 与状态。 */
 function ensureBody(ctx) {
   const { panel } = sheetNodes();
   if (!panel || bodyCleanup !== null) return;
@@ -44,7 +37,6 @@ function ensureBody(ctx) {
   bodyCleanup = mountUploadSheetBody(panel, ctx);
 }
 
-/** 绑定浮窗壳事件（蒙版 / Esc / 下拉把手）。只绑一次，避免每次打开都叠监听。 */
 function bindShell() {
   if (shellBound) return;
   shellBound = true;
@@ -58,14 +50,7 @@ function bindShell() {
     }
   });
 
-  // 下拉把手取消：pointerdown 记起点，**向下**拖超过 60px 即关。
-  // ⚠️ 方向必须是「下拉」（clientY 变大）。交互规范 §1-2 写的是「点击蒙版或下拉可直接
-  // 取消浮窗」，而这里原先判的是 startY - e.clientY > 60，也就是上滑——手势反了，
-  // 按规范去下拉的顾客什么都不会发生。而且往上拖 60px 指针就飞出面板顶边，本来就做不成。
-  // 必须 setPointerCapture：监听器挂在 panel 上，而手指一旦拖到浮窗顶边之外，
-  // pointermove 的 target 就变成蒙版了——触屏有隐式捕获所以看着是好的，
-  // 笔记本触控板/鼠标拖拽全程收不到事件，把手完全失效（实测 Y5）。
-  // setPointerCapture 让同一个 pointerId 的后续事件固定送回把手，鼠标和触屏才一致。
+  // 下拉把手取消：pointerdown 记起点，向下拖超过 60px 即关
   if (panel) {
     let startY = null;
     let activePointer = null;
@@ -75,7 +60,7 @@ function bindShell() {
       startY = e.clientY;
       activePointer = e.pointerId;
       if (typeof grip.setPointerCapture === 'function' && activePointer != null) {
-        try { grip.setPointerCapture(activePointer); } catch { /* 捕获失败也不影响按下 */ }
+        try { grip.setPointerCapture(activePointer); } catch { /* ignore */ }
       }
     });
     panel.addEventListener('pointermove', (e) => {
@@ -97,40 +82,34 @@ function bindShell() {
   }
 }
 
-/** 打开上传浮窗。幂等：已开着就什么都不做。 */
 export function openUploadSheet(ctx) {
   const { root, panel, phone } = sheetNodes();
   if (!root || !panel) return;
   bindShell();
   ensureBody(ctx);
   if (root.classList.contains('is-open')) return;
-  // 先 hidden=false 再强制回流，transition 才会真的播（否则浏览器把两次改动合并成一次）
   root.hidden = false;
   void panel.offsetHeight;
   root.classList.add('is-open');
   if (phone) phone.dataset.sheet = 'on';
 }
 
-/** 关闭上传浮窗。取消不销毁已选房间：ctx.state.roomUrl 保留，下次打开直接显示。 */
 export function closeUploadSheet() {
   const { root, phone } = sheetNodes();
   if (!root || !root.classList.contains('is-open')) return;
   root.classList.remove('is-open');
   if (phone) delete phone.dataset.sheet;
-  // 等 0.15s 推退动画播完再真的隐藏，否则看不到收回去的过程
   setTimeout(() => {
     if (!root.classList.contains('is-open')) root.hidden = true;
   }, 150);
 }
 
-/** 浮窗当前是否开着（测试与其它 view 用） */
 export function isUploadSheetOpen() {
   const root = document.getElementById('sheetRoot');
   return !!(root && root.classList.contains('is-open'));
 }
 
 // ---------------------------------------------------------------- 取图工具
-
 function fileInput(capture, onPick) {
   const input = document.createElement('input');
   input.type = 'file';
@@ -145,7 +124,6 @@ function fileInput(capture, onPick) {
   return input;
 }
 
-/** 读图：优先 createImageBitmap，退回 <img>（老 Safari） */
 function loadBitmap(file) {
   if (window.createImageBitmap) {
     return createImageBitmap(file).catch(() => loadImg(file));
@@ -163,7 +141,6 @@ function loadImg(file) {
   });
 }
 
-/** 压缩到长边 ≤1600 的 JPEG；任何一步失败就原样返回（后端仍接受 ≤15MB） */
 async function compress(file) {
   try {
     const src = await loadBitmap(file);
@@ -188,8 +165,7 @@ async function compress(file) {
   }
 }
 
-/** 远程图 → File（示例房间图、试摆页回填房间都用它） */
-async function fileFromUrl(url, name = 'room.jpg') {
+export async function fileFromUrl(url, name = 'room.jpg') {
   const res = await fetch(url);
   if (!res.ok) throw new Error('这张图片没读到，换一张试试');
   const blob = await res.blob();
@@ -197,13 +173,6 @@ async function fileFromUrl(url, name = 'room.jpg') {
 }
 
 // ---------------------------------------------------------------- 浮窗内容
-
-/**
- * 把上传内容渲染进 panel，返回 cleanup。
- * @param {HTMLElement} panel
- * @param ctx
- * @param {{chrome?: boolean}} [opts] chrome=false 时不画把手/标题（view-upload 适配器用）
- */
 export function mountUploadSheetBody(panel, ctx, opts = {}) {
   const { el, icon, axingSay } = ctx.ui;
   const api = resolveApi(ctx);
@@ -217,23 +186,20 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
       text: '拍一张完整的客厅，尽量把地面和墙面都拍进去，这样摆进去更准。',
       style: 'margin-bottom:6px;',
     }));
-    // 「怎么关掉这个窗口」必须是看得见的。浮窗开着时底部 Tab 被 pointer-events:none
-    // 挡着（chat.css #phone[data-sheet=on]），顾客的出口只剩顶部小横条、蒙版那一条、
-    // 和 Esc——这三样对老人都是隐形的。写一句话，比让他猜强。
+    // 修复手势文案矛盾：与 pointermove 的 e.clientY - startY > 60（下拉收起）完全一致
     panel.appendChild(el('p.tiny.muted', {
-      text: '↑ 上滑顶部小横条，或点旁边变暗的地方，就能收起这个窗口',
+      text: '↓ 下拉顶部小横条或点空白处即可收起',
       style: 'text-align:center;margin:0 0 14px;letter-spacing:.02em;line-height:1.6;',
     }));
   }
 
-  // 房间预览：object-fit:contain，避免裁掉顾客的墙边
   const stageImg = el('img', {
     alt: '我的客厅',
     style: 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;',
   });
   const stageHint = el('div.stage__hint', {}, [
     el('div', { text: '还没有客厅照' }),
-    el('div.tiny', { text: '拍一张，或用下面的示例房间试试' }),
+    el('div.tiny', { text: '拍一张，或用下面的样板客厅 3 秒试摆' }),
   ]);
   const stage = el('div.stage', {}, [stageImg, stageHint]);
   panel.appendChild(stage);
@@ -241,30 +207,29 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
   const roomNameLine = el('p.tiny.muted', { text: '', style: 'margin-top:8px;' });
   panel.appendChild(roomNameLine);
 
-  // 两个上传入口（label 包 input，点按钮就是开相机/相册）
   const camInput = fileInput(true, (f) => handleFile(f));
   const albumInput = fileInput(false, (f) => handleFile(f));
   const camBtn = el('label.btn.btn--apricot.btn--lg.btn--block', {}, [icon('camera'), '拍一张客厅照', camInput]);
   const albumBtn = el('label.btn.btn--lg.btn--block', {}, [icon('image'), '从相册选择', albumInput]);
   panel.appendChild(el('div.stack--sm', { style: 'margin-top:16px;' }, [camBtn, albumBtn]));
 
-  // 已传过：重新拍照 / 直接去试摆
-  // ⚠️ 「直接去试摆」必须先收浮窗再跳。只 ctx.go() 的话浮窗还开着，蒙版会把整个
-  // 试摆页盖住——顾客点了「立即生成」实际点在蒙版/label 上，整条试摆链路就断了。
-  // 这是真实顾客旅程（示例房间 → 直接去试摆 → 立即生成）实测打断的地方。
   const roomRow = el('div.row', { hidden: true }, [
     el('button.btn.btn--ghost.grow', { text: '↻ 重新拍照', style: 'min-height:44px;', onclick: () => camInput.click() }),
-    el('button.btn.btn--apricot.grow', { text: '直接去试摆 →', style: 'min-height:44px;', onclick: () => {
-      closeUploadSheet();
-      ctx.go('view-tryon');
-    } }),
+    el('button.btn.btn--apricot.grow', {
+      text: '直接去试摆 →',
+      style: 'min-height:44px;',
+      onclick: () => {
+        closeUploadSheet();
+        ctx.go('view-tryon');
+      },
+    }),
   ]);
   panel.appendChild(roomRow);
 
-  // 示例房间
+  // 示例房间 / 样板客厅 3 秒直达
   const catRow = el('div.chip-scroll');
   const catWrap = el('div', { style: 'margin-top:18px;' }, [
-    el('p.tiny.muted', { text: '没有照片？用示例房间试试', style: 'margin:0 0 8px;' }),
+    el('p.tiny.muted', { text: '没照片？用样板客厅 3 秒试摆', style: 'margin:0 0 8px;' }),
     catRow,
   ]);
   panel.appendChild(catWrap);
@@ -275,8 +240,12 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
   const sayBox = el('div', { style: 'margin-top:14px;' });
   panel.appendChild(sayBox);
 
-  // ---------- 状态 ----------
-  /** @type {any[]} */
+  // 底部清晰隐私承诺
+  panel.appendChild(el('div.ax-privacy-bar', {}, [
+    icon('shield'),
+    el('span', { text: '照片仅用于本次试摆，绝不公开，随时可删' }),
+  ]));
+
   let cats = [];
   let pickedCat = null;
   let busy = false;
@@ -308,12 +277,16 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
   }
 
   function paintCats() {
-    catRow.replaceChildren(...cats.map((c) => {
+    const items = cats.length
+      ? cats
+      : MODEL_ROOMS.map((m) => ({ id: m.id, name: m.name, defaultRoom: m.url }));
+    catRow.replaceChildren(...items.map((c) => {
       const active = pickedCat === c.id;
       const b = el('button.chip.row', { style: 'min-height:44px;align-items:center;gap:6px;' }, [
         el('img', {
-          src: c.defaultRoom, alt: '', loading: 'lazy',
-          // 示例房间图缺失时把缩略图藏掉，别留一个碎图占位
+          src: c.defaultRoom,
+          alt: '',
+          loading: 'lazy',
           onerror: (e) => { if (e && e.currentTarget) e.currentTarget.hidden = true; },
           style: 'width:22px;height:22px;border-radius:6px;object-fit:cover;flex:0 0 auto;',
         }),
@@ -325,19 +298,18 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
     }));
   }
 
-  // ---------- 三条取图路径 ----------
   async function pickCategory(c) {
     if (busy) return;
     pickedCat = c.id;
     paintCats();
-    setBusy(true, '正在准备示例房间…');
+    setBusy(true, '正在准备样板客厅…');
     try {
       const file = await fileFromUrl(c.defaultRoom);
       ctx.roomFile = file;
-      ctx.setState({ roomUrl: c.defaultRoom, roomName: `示例房间 · ${c.name || c.id}` });
+      ctx.setState({ roomUrl: c.defaultRoom, roomName: `样板客厅 · ${c.name || c.id}` });
       renderRoom();
-      sayBox.replaceChildren(axingSay(`先用${c.name || '示例'}的房间试试，选好家具我帮你摆进去。`, { small: true }));
-      ctx.toast('已选示例房间');
+      sayBox.replaceChildren(axingSay(`先用${c.name || '样板'}的房间试试，点「直接去试摆」我马上帮您摆进去。`, { small: true }));
+      ctx.toast('已选样板客厅');
     } catch (err) {
       pickedCat = null;
       paintCats();
@@ -372,7 +344,6 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
         ? `我先把「${ctx.state.productName}」给你摆进去看看。`
         : '接着选件家具，我帮你摆进去看看。';
       sayBox.replaceChildren(axingSay(`拍得真清楚！${who}`));
-      // 上传成功就收浮窗去试摆——顾客要的是「看效果」，不是停在选图页
       setTimeout(() => {
         closeUploadSheet();
         ctx.go('view-tryon');
@@ -383,8 +354,8 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
     }
   }
 
-  // ---------- 初始化 ----------
   renderRoom();
+  paintCats();
   (async () => {
     try {
       const data = await api.categories();
@@ -392,13 +363,8 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
     } catch {
       cats = [];
     }
-    if (cats.length) paintCats();
-    else catWrap.hidden = true;
+    paintCats();
 
-    // 上游提前挑好的照片：顾客已经在系统相册里选过了，直接上传，
-    // 不能让他在浮窗里再挑一遍。上传入口统一走 ctx.openUpload() 后，
-    // 这条路径目前没有生产者，但浮窗是「相册/拍照」的唯一落点，
-    // 保留消费端比让照片静默丢失安全（db24052 之前正是丢过一次）。
     const pre = ctx.roomFile;
     if (pre && !ctx.state.roomUrl) {
       ctx.roomFile = null;
@@ -406,8 +372,6 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
       return;
     }
 
-    // 首页示例缩略图带过来的品类：直接替用户选中，少一次点击
-    // （原 view-upload.js 存了 sampleCategoryId 却从没用它 auto-select，这里补上）
     const want = ctx.state && ctx.state.sampleCategoryId;
     const hit = want ? cats.find((c) => c.id === want) : null;
     if (hit && !ctx.state.roomUrl) pickCategory(hit);
@@ -416,7 +380,7 @@ export function mountUploadSheetBody(panel, ctx, opts = {}) {
   on(ctx.on('state:changed', renderRoom));
 
   return () => {
-    offs.forEach((off) => { try { off(); } catch { /* 忽略单个解绑异常 */ } });
+    offs.forEach((off) => { try { off(); } catch { /* ignore */ } });
     offs.length = 0;
     bodyCleanup = null;
   };

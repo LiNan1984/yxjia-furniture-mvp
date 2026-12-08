@@ -36,17 +36,20 @@ export function loadCatalog() {
   return JSON.parse(raw);
 }
 
-function toPublicProduct(p) {
+export function toPublicProduct(p) {
   return {
     id: p.id,
     name: p.name,
     subtitle: p.subtitle || '',
+    category: p.category || '',
     price: p.price,
     size: p.size || '',
     stock: p.stock || '',
     badge: p.badge || '',
     description: p.description || '',
-    highlights: Array.isArray(p.highlights) ? p.highlights : [],
+    highlights: Array.isArray(p.highlights)
+      ? p.highlights
+      : (Array.isArray(p.sellingPoints) ? p.sellingPoints : []),
     // v2 P1：导购话术可用「适合谁 / 怎么摆」，字段缺失时为空串（旧商品兜底）
     suitableFor: p.suitableFor || '',
     placementTip: p.placementTip || '',
@@ -79,6 +82,7 @@ export function searchProducts(input = {}) {
       p.id,
       p.name,
       p.subtitle,
+      p.category,
       p.price,
       p.size,
       p.description,
@@ -150,15 +154,152 @@ export function getChatModelName() {
   );
 }
 
+function resolveTenantStoreInfo(tenantContext) {
+  if (!tenantContext || !tenantContext.storeInfo) return getStoreInfo();
+  const s = tenantContext.storeInfo;
+  return {
+    name: s.name || '门店',
+    slogan: s.slogan || '',
+    phone: s.phone || '',
+    address: s.address || '',
+    hours: s.hours || '',
+    wechat: s.wechat || (s.phone ? `同号 ${s.phone}` : ''),
+    ...s,
+  };
+}
+
+async function resolveTenantProducts(tenantContext) {
+  if (!tenantContext) return listOnSaleProducts();
+  let rawList;
+  if (typeof tenantContext.products === 'function') {
+    rawList = await tenantContext.products();
+  } else if (Array.isArray(tenantContext.products)) {
+    rawList = tenantContext.products;
+  } else if (typeof tenantContext.searchFn === 'function') {
+    rawList = await tenantContext.searchFn('');
+  } else {
+    return listOnSaleProducts();
+  }
+  return (Array.isArray(rawList) ? rawList : [])
+    .filter((p) => p && (!p.status || p.status === '在售'))
+    .map(toPublicProduct);
+}
+
+async function searchTenantProducts(tenantContext, query) {
+  const q = String(query || '').trim();
+  if (tenantContext && typeof tenantContext.searchFn === 'function') {
+    const hits = await tenantContext.searchFn(q);
+    return (Array.isArray(hits) ? hits : [])
+      .filter((p) => p && (!p.status || p.status === '在售'))
+      .map(toPublicProduct);
+  }
+  const all = await resolveTenantProducts(tenantContext);
+  if (!q) return all;
+  const lower = q.toLowerCase();
+  return all.filter((p) => {
+    const hay = [
+      p.id,
+      p.name,
+      p.subtitle,
+      p.category,
+      p.price,
+      p.size,
+      p.description,
+      ...(p.highlights || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(lower) || lower.split(/\s+/).some((token) => token && hay.includes(token));
+  });
+}
+
+function buildTenantTools(tenantContext) {
+  const store = resolveTenantStoreInfo(tenantContext);
+  const storeName = store.name || '本店';
+  return [
+    tool({
+      name: 'list_on_sale_products',
+      description: `列出${storeName}当前所有在售商品（含 id、名称、品类、价格、尺寸、卖点）。推荐或比较商品前必须先调用。`,
+      parameters: z.object({}),
+      execute: async () => resolveTenantProducts(tenantContext),
+    }),
+    tool({
+      name: 'search_products',
+      description: '按关键词搜索在售商品。关键词可以是品类（沙发/床/柜/餐桌/椅子）、材质、颜色、价格片段或商品名。',
+      parameters: z.object({
+        query: z.string().describe('搜索关键词，例如：沙发、科技布、2999、新中式'),
+      }),
+      execute: async ({ query }) => searchTenantProducts(tenantContext, query),
+    }),
+    tool({
+      name: 'get_store_info',
+      description: `获取${storeName}实体店联系方式：电话、地址、营业时间、微信。顾客问到店/怎么联系时调用。`,
+      parameters: z.object({}),
+      execute: async () => resolveTenantStoreInfo(tenantContext),
+    }),
+  ];
+}
+
+function buildTenantInstructions(tenantContext) {
+  const store = resolveTenantStoreInfo(tenantContext);
+  const storeName = store.name || '门店';
+  const avatarName = String(tenantContext.avatarName || '').trim();
+  const roleIntro = avatarName
+    ? `你是「${storeName}」实体店的 AI 导购助手「${avatarName}」。`
+    : `你是「${storeName}」实体店的 AI 导购助手。`;
+  const personaBlock = tenantContext.personaPrompt
+    ? `\n\n【形象人设与口吻】\n${String(tenantContext.personaPrompt).trim()}`
+    : '';
+  const locBits = [store.address, storeName].filter(Boolean).join(' · ');
+  return `${roleIntro}${personaBlock}
+
+硬性规则：
+1. 推荐商品前必须调用 list_on_sale_products 或 search_products，只能依据工具返回的在售真实数据说话，禁止编造价格/库存/型号。
+2. 提到价格时原样引用工具里的 price 字段（如 ¥2899起）。
+3. 顾客问电话、地址、营业时间时，必须调用 get_store_info。
+4. 语气亲切简短，用中文，少用英文术语。
+5. 可引导顾客：到店体验、用网站「AI 试摆」上传实景照、或拨打门店电话。
+6. 若工具返回空列表，如实说暂时没有匹配商品，并建议打电话咨询。
+
+【输出格式 — 必须遵守】
+- 全部回复必须是可直接渲染的 Markdown 正文（面向 ynet 流式 Markdown 渲染引擎）。
+- 不要包裹 \`\`\`markdown 代码围栏，不要输出 JSON，不要输出与回答无关的前后缀。
+- 推荐商品时优先用：二级标题 + 无序列表或 Markdown 表格（表头如：商品 | 价格 | 编号）。
+- 门店信息用列表：电话、地址、营业时间。
+- 可用 **加粗**、引用块强调关键提示；不要使用自定义 ::: 组件（本页未注册图表组件）。${locBits ? `\n\n店铺定位：${locBits}。` : ''}`;
+}
+
 /**
- * @param {{ model?: import('@openai/agents').Model | string }} [options]
+ * @param {{
+ *   model?: import('@openai/agents').Model | string,
+ *   tenantContext?: {
+ *     storeInfo?: Record<string, any>,
+ *     avatarName?: string,
+ *     personaPrompt?: string,
+ *     searchFn?: (query: string) => any[] | Promise<any[]>,
+ *     products?: any[] | (() => any[] | Promise<any[]>),
+ *   }
+ * }} [options]
  */
 export function createShoppingGuideAgent(options = {}) {
+  const tenantContext = options.tenantContext || null;
+  if (!tenantContext) {
+    const agentOptions = {
+      name: '银杏家具导购助手',
+      instructions: GUIDE_INSTRUCTIONS,
+      tools: [listProductsTool, searchProductsTool, getStoreInfoTool],
+      // 未注入 ScriptedModel 时，必须带上兼容网关的真实模型名（默认豆包）
+      model: options.model || getChatModelName(),
+    };
+    return new Agent(agentOptions);
+  }
+  const store = resolveTenantStoreInfo(tenantContext);
+  const storeName = store.name || '门店';
+  const avatarName = String(tenantContext.avatarName || '').trim();
   const agentOptions = {
-    name: '银杏家具导购助手',
-    instructions: GUIDE_INSTRUCTIONS,
-    tools: [listProductsTool, searchProductsTool, getStoreInfoTool],
-    // 未注入 ScriptedModel 时，必须带上兼容网关的真实模型名（默认豆包）
+    name: avatarName ? `${storeName} · ${avatarName}` : `${storeName}导购助手`,
+    instructions: buildTenantInstructions(tenantContext),
+    tools: buildTenantTools(tenantContext),
     model: options.model || getChatModelName(),
   };
   return new Agent(agentOptions);
@@ -228,14 +369,15 @@ export function configureOpenAIFromEnv() {
   return false;
 }
 
-function buildFakeMarkdownReply(products) {
+function buildFakeMarkdownReply(products, storeInfo = null) {
+  const phone = (storeInfo && storeInfo.phone) || STORE_FALLBACK.phone;
   if (!products.length) {
     return [
       '## 暂时没有匹配商品',
       '',
       '店里当前没有可展示的在售款。',
       '',
-      '> 建议直接拨打 **13359140982**，让店员帮您挑。',
+      phone ? `> 建议直接拨打 **${phone}**，让店员帮您挑。` : '> 建议直接联系门店店员帮您挑。',
     ].join('\n');
   }
   const rows = products
@@ -253,18 +395,21 @@ function buildFakeMarkdownReply(products) {
     '- 想看某一款细节或比价，直接告诉我',
     '- 需要门店电话、地址、营业时间也可以问我',
     '',
-    '> 满意的话可来店试坐，或用首页 **AI 试摆** 看客厅效果。',
+    '> 满意的话可来店体验，或用首页 **AI 试摆** 看实景效果。',
   ].join('\n');
 }
 
-async function buildFakeModelForTests() {
+async function buildFakeModelForTests(tenantContext = null) {
   const { ScriptedModel, assistantMessage, functionCall } = await import(
     '@openai/agents/testing'
   );
-  const products = listOnSaleProducts();
+  const products = tenantContext
+    ? await resolveTenantProducts(tenantContext)
+    : listOnSaleProducts();
+  const storeInfo = tenantContext ? resolveTenantStoreInfo(tenantContext) : getStoreInfo();
   return new ScriptedModel([
     [functionCall('list_on_sale_products', {}, { callId: 'call_list_1' })],
-    [assistantMessage(buildFakeMarkdownReply(products))],
+    [assistantMessage(buildFakeMarkdownReply(products, storeInfo))],
   ]);
 }
 
@@ -311,12 +456,13 @@ async function prepareShoppingGuideRun(opts = {}) {
     : [];
   assertChatInputLimits(message, history);
 
+  const tenantContext = opts.tenantContext || null;
   let model = opts.model;
   if (!model) {
     const hasKey = configureOpenAIFromEnv();
     if (!hasKey) {
       if (process.env.CHAT_GUIDE_FAKE_MODEL === '1') {
-        model = await buildFakeModelForTests();
+        model = await buildFakeModelForTests(tenantContext);
       } else {
         const err = new Error(
           '导购暂时不可用：请配置 STEP_API_KEY / ARK_API_KEY / OPENAI_API_KEY（可选 OPENAI_BASE_URL / CHAT_GUIDE_MODEL）'
@@ -328,7 +474,10 @@ async function prepareShoppingGuideRun(opts = {}) {
   }
 
   // model 为 ScriptedModel 时注入；否则 createShoppingGuideAgent 使用 getChatModelName()
-  const agent = createShoppingGuideAgent(model ? { model } : {});
+  const agentOpts = {};
+  if (model) agentOpts.model = model;
+  if (tenantContext) agentOpts.tenantContext = tenantContext;
+  const agent = createShoppingGuideAgent(agentOpts);
   const runner = new Runner({ tracingDisabled: true });
 
   const thread = [];

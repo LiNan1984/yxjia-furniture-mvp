@@ -1,0 +1,8 @@
+{
+  "navigationBarTitleText": "智能家居云展厅",
+  "navigationBarBackgroundColor": "#FAF7F2",
+  "navigationBarTextStyle": "black",
+  "backgroundColor": "#FAF7F2",
+  "backgroundTextStyle": "dark",
+  "enablePullDownRefresh": false
+}

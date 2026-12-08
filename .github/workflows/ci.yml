@@ -1,0 +1,161 @@
+name: Platform CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: 语法校验 · SQLite 迁移与单测 · Playwright 回归
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      NODE_ENV: test
+      CI: "true"
+      CHAT_GUIDE_FAKE_MODEL: "1"
+      POLLINATIONS_OFF: "1"
+      ORDER_PUSH: "0"
+      TRYON_FAKE_PROVIDER: "1"
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci --no-audit --no-fund
+
+      - name: 语法检查（全部 src/**/*.js / .mjs 与 miniapp/**/*.js + JSON 校验）
+        run: |
+          set -euo pipefail
+          echo ">>> 检查 src/ 与 miniapp/ 全部 JS/MJS 语法"
+          find src miniapp -type f \( -name '*.js' -o -name '*.mjs' \) ! -path 'src/vendor/*' -print0 \
+            | xargs -0 -n 1 node --check
+
+          echo ">>> 校验项目与小程序 JSON 配置文件"
+          node -e '
+            import("node:fs").then((fs) => {
+              const files = [
+                "package.json",
+                "miniapp/project.config.json",
+                "miniapp/app.json",
+                "miniapp/pages/store/store.json",
+              ];
+              for (const f of files) {
+                JSON.parse(fs.readFileSync(f, "utf8"));
+                console.log("[json ok]", f);
+              }
+            });
+          '
+
+      - name: 运行 SQLite 多租户迁移校验与核心单元测试
+        run: |
+          set -euo pipefail
+          CI_DB="/tmp/ci-platform-$$.sqlite"
+          trap 'rm -f "$CI_DB" "${CI_DB}-wal" "${CI_DB}-shm"' EXIT
+
+          echo ">>> 校验 SQLite 建表与幂等种子初始化"
+          if [ -f "src/platform/db/migrate.js" ]; then
+            PLATFORM_DB_PATH="$CI_DB" node src/platform/db/migrate.js
+          fi
+
+          if [ -f "src/platform/db/sqlite.js" ]; then
+            node --input-type=module -e "
+              import assert from 'node:assert/strict';
+              import { initPlatformDb, getDb, closeDb } from './src/platform/db/sqlite.js';
+              const res = initPlatformDb('${CI_DB}');
+              const db = getDb('${CI_DB}');
+              const tenants = db.prepare('SELECT slug FROM tenants ORDER BY slug').all().map((r) => r.slug);
+              assert.ok(tenants.includes('yinxing'), '缺少默认种子租户 yinxing');
+              console.log('[sqlite migration ok] result:', JSON.stringify(res), 'tenants:', tenants.join(', '));
+              closeDb();
+            "
+          fi
+
+          echo ">>> 执行核心 Node 单元测试（如存在）"
+          UNIT_FILES=$(find tests -maxdepth 2 -type f \( -name '*.unit.test.js' -o -name 'platform-unit.test.js' -o -path 'tests/unit/*.test.js' \) | sort || true)
+          if [ -n "$UNIT_FILES" ]; then
+            node --test $UNIT_FILES
+          else
+            echo "未发现独立 node:test 单测文件，继续执行核心模块自检"
+          fi
+
+          if [ -f "src/platform/services/theme.js" ]; then
+            node --input-type=module -e "
+              import assert from 'node:assert/strict';
+              import { deriveThemeTokens } from './src/platform/services/theme.js';
+              const tokens = deriveThemeTokens('#FF0000');
+              assert.ok(tokens && typeof tokens === 'object', 'deriveThemeTokens 应返回主题令牌对象');
+              console.log('[theme unit ok]', Object.keys(tokens).slice(0, 6).join(', '));
+            "
+          fi
+
+      - name: 安装 Playwright Chromium 浏览器
+        run: npx playwright install --with-deps chromium
+
+      - name: 运行 Phase 0 修复、多租户平台 E2E 及核心回归套件（--workers=1）
+        run: |
+          set -euo pipefail
+          SUITES=(
+            "tests/phase0-fixes.test.js"
+            "tests/platform-e2e.test.js"
+            "tests/serverchan.test.js"
+            "tests/markdown.spec.js"
+            "tests/api-room.test.js"
+            "tests/axing.test.js"
+            "tests/axing-tryon-visible.test.js"
+            "tests/axing-tryon-enabled.test.js"
+            "tests/axing-upload-entry.test.js"
+            "tests/axing-category-images.test.js"
+          )
+
+          MISSING=0
+          for s in "tests/phase0-fixes.test.js" "tests/platform-e2e.test.js"; do
+            if [ ! -f "$s" ]; then
+              echo "::error::缺少必需的测试套件: $s"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
+
+          npx playwright test "${SUITES[@]}" \
+            --workers=1 \
+            --trace=retain-on-failure \
+            --screenshot=only-on-failure \
+            --reporter=list,html
+
+      - name: 上传失败 Trace / 截图与测试报告 Artifact
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14

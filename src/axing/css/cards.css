@@ -108,3 +108,101 @@
 .ax-sheet .stage{aspect-ratio:4/3;}
 /* 浮窗里阿杏的话（axingSay）贴着自己的卡，不要再撑外边距 */
 .ax-sheet .ax-row{margin:0;}
+
+/* ---- 隐私承诺条（上传浮窗底部） ---- */
+.ax-privacy-bar{
+  margin-top:14px;padding:10px 12px;border-radius:var(--radius-sm);
+  background:rgba(44,44,44,.04);border:1px solid rgba(217,212,205,.7);
+  display:flex;align-items:center;gap:8px;font-size:11px;line-height:1.5;color:var(--c-gray);
+}
+.ax-privacy-bar .ico{width:15px;height:15px;flex:0 0 auto;color:var(--c-apricot-ink);}
+
+/* ---- 0 秒闪电样板客厅快捷条（首页上传卡内 & 浮窗内） ---- */
+.ax-quick-rooms{
+  margin-top:10px;padding-top:10px;border-top:1px dashed rgba(217,212,205,.8);
+}
+.ax-quick-rooms__title{
+  display:flex;align-items:center;gap:5px;font-size:11px;color:var(--c-apricot-ink);
+  margin-bottom:7px;letter-spacing:.04em;
+}
+.ax-quick-rooms__title .ico{width:13px;height:13px;flex:0 0 auto;}
+.ax-quick-rooms__list{display:flex;gap:6px;flex-wrap:wrap;}
+.ax-quick-room{
+  min-height:44px;padding:6px 10px;border-radius:999px;font-size:11px;
+  border:1px solid var(--c-brand-border);background:var(--c-brand-soft);
+  color:var(--c-charcoal);display:inline-flex;align-items:center;gap:4px;
+  transition:border-color .2s var(--ease),background .2s var(--ease);
+}
+.ax-quick-room:active{background:var(--c-charcoal);color:var(--c-cream);border-color:var(--c-charcoal);}
+
+/* ---- 家具高客单成交三卡（小样申领 / 视频看厂 / 防呆选配确认单） ---- */
+.ax-biz-card{
+  background:#fff;border:1px solid var(--c-brand-border);border-radius:var(--radius);
+  padding:14px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:12px;
+}
+.ax-biz-card__head{display:flex;align-items:center;gap:10px;}
+.ax-biz-card__ico{
+  width:34px;height:34px;border-radius:50%;flex:0 0 auto;
+  display:flex;align-items:center;justify-content:center;
+  background:var(--c-brand-soft);color:var(--c-apricot-ink);
+}
+.ax-biz-card__ico .ico{width:18px;height:18px;}
+.ax-biz-card__title{font-size:15px;font-weight:400;letter-spacing:.05em;color:var(--c-charcoal);}
+.ax-biz-card__sub{font-size:11px;color:var(--c-gray);line-height:1.5;margin-top:2px;}
+.ax-biz-status{
+  display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#1f7a3a;
+  background:rgba(31,122,58,.08);padding:4px 10px;border-radius:999px;align-self:flex-start;
+}
+.ax-biz-status::before{content:'';width:7px;height:7px;border-radius:50%;background:#1f7a3a;}
+.ax-biz-checks{display:flex;flex-direction:column;gap:8px;}
+.ax-biz-check{
+  display:flex;align-items:center;gap:9px;padding:9px 11px;min-height:44px;
+  border:1px solid rgba(217,212,205,.85);border-radius:var(--radius-sm);
+  font-size:12.5px;color:var(--c-charcoal);cursor:pointer;background:var(--c-cream);
+}
+.ax-biz-check input[type="checkbox"]{width:18px;height:18px;accent-color:var(--c-apricot-ink);flex:0 0 auto;}
+
+/* 俯视防呆方向图（人站正对面看左/右贵妃） */
+.ax-orient-box{
+  border-radius:var(--radius-sm);background:var(--c-cream);
+  border:1px solid rgba(217,212,205,.85);padding:12px;text-align:center;
+}
+.ax-orient-box svg{width:100%;max-width:290px;height:auto;margin:0 auto;display:block;}
+.ax-orient-guard{
+  margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);
+  background:var(--c-brand-soft);border:1px solid var(--c-brand-border);
+  font-size:12px;line-height:1.6;color:var(--c-charcoal);text-align:left;
+}
+.ax-price-breakdown{
+  border-radius:var(--radius-sm);background:var(--c-cream);
+  border:1px solid rgba(217,212,205,.8);padding:10px 12px;
+  display:flex;flex-direction:column;gap:5px;font-size:12px;
+}
+.ax-price-breakdown__row{display:flex;justify-content:space-between;gap:10px;color:var(--c-gray);}
+.ax-price-breakdown__total{
+  display:flex;justify-content:space-between;gap:10px;padding-top:6px;margin-top:4px;
+  border-top:1px dashed rgba(217,212,205,.9);font-size:15px;font-weight:500;color:var(--c-apricot-ink);
+}
+.ax-receipt{
+  border-radius:var(--radius-sm);background:rgba(31,122,58,.08);
+  border:1px solid rgba(31,122,58,.35);padding:12px;display:flex;flex-direction:column;gap:6px;
+}
+.ax-receipt__code{font-size:13px;font-weight:500;letter-spacing:.1em;color:#1f7a3a;}
+
+/* ---- 方案页缩略图组 & 家庭投票卡 & 个人中心多租户记录 ---- */
+.ax-plan-thumbs{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.ax-plan-thumb{
+  position:relative;border-radius:var(--radius-sm);overflow:hidden;
+  aspect-ratio:4/3;background:var(--c-stone);cursor:pointer;
+}
+.ax-plan-thumb img{width:100%;height:100%;object-fit:cover;}
+.ax-plan-thumb span{
+  position:absolute;left:6px;bottom:6px;font-size:10px;padding:2px 7px;border-radius:999px;
+  background:rgba(44,44,44,.72);color:var(--c-cream);
+}
+.ax-vote-card{
+  background:#fff;border:1px solid var(--c-brand-border);border-radius:var(--radius);
+  padding:16px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:12px;
+}
+.ax-record-tabs{display:flex;gap:8px;flex-wrap:wrap;}
+.ax-record-tabs .chip{min-height:40px;}

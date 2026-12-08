@@ -1,70 +1,91 @@
-// view-me.js — 我的：登录（验证码固定 123456）+ 站点入口链接 + 门店信息卡。保持简单。
-// 约定：export async function mount(root, ctx)，可 return cleanup 函数。
+// view-me.js — 我的：
+// 1) 修复登录状态监听写反 Bug；
+// 2) 去掉暴露「体验版 123456」的减信任文案，改为真实「获取验证码」倒计时流程；
+// 3) 去掉老旧硬跳 /my-orders 导致掉出展厅的断裂体验，在多租户下页内展示本租户的预约/小样/视频看厂/选配单/试摆记录（严格私域物理隔离）；
+// 4) 内置「大字长辈模式」开关与动态品牌门店卡。
 
-const STORE = {
-  name: '银杏家具体验店',
-  address: '陕西省商洛市柞水县乾佑街道农机路河西',
-  phone: '13359140982',
-  hours: '9:00 – 20:00 全年无休',
+const LEAD_TYPE_LABEL = {
+  appointment: '到店预约',
+  swatch_sample: '实物小样申领',
+  live_walk: '视频看厂预约',
+  spec_confirm: '防呆选配确认单',
+  order_intent: '价格解锁/意向咨询',
+  tryon_radar: '客厅试摆记录',
 };
 
-/** 列表行：图标 + 标题 + 说明 + 右箭头；href 存在时是 <a>，否则是 <button> */
-function entryRow(ctx, { icon, title, desc, href, onclick }) {
+function currentStore(ctx) {
+  const b = ctx.brand || (ctx.ui && ctx.ui.getBrandConfig && ctx.ui.getBrandConfig()) || {};
+  return {
+    name: b.tenantName || '银杏家具体验店',
+    address: b.address || '陕西省商洛市柞水县乾佑街道农机路河西',
+    phone: b.phone || '13359140982',
+    hours: b.hours || '9:00 – 20:00 全年无休',
+    ipName: (b.avatar && b.avatar.name) || '阿杏',
+  };
+}
+
+function entryRow(ctx, { icon, title, desc, onclick }) {
   const { el, icon: iconOf } = ctx.ui;
-  const inner = [
+  const node = el('button.card', {
+    type: 'button',
+    onclick,
+    style: 'display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:14px 16px;text-align:left;' +
+      'text-decoration:none;color:var(--c-charcoal);',
+  }, [
     el('div', {
       style: 'width:38px;height:38px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;' +
-        'justify-content:center;background:rgba(232,178,125,.18);color:var(--c-apricot-ink);',
-    }, iconOf(icon) ? [iconOf(icon)] : [icon]),
+        'justify-content:center;background:var(--c-brand-soft);color:var(--c-apricot-ink);',
+    }, [iconOf(icon)]),
     el('div.grow', {}, [
       el('div', { text: title, style: 'font-size:14px;letter-spacing:.06em;' }),
       desc ? el('div.tiny.muted', { text: desc, style: 'margin-top:1px;line-height:1.6;' }) : null,
     ].filter(Boolean)),
     el('div.muted', { text: '›', style: 'font-size:20px;font-weight:200;line-height:1;' }),
-  ];
-  const attrs = {
-    style: 'display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:14px 16px;text-align:left;' +
-      'text-decoration:none;color:var(--c-charcoal);',
-  };
-  const node = href ? el('a.card', { ...attrs, href }) : el('button.card', { ...attrs, type: 'button', onclick });
-  inner.forEach((c) => node.appendChild(c));
+  ]);
   return node;
 }
 
 function storeCard(ctx) {
   const { el, icon } = ctx.ui;
+  const s = currentStore(ctx);
   return el('div.card', {}, [
     el('div.card__body.stack.stack--sm', {}, [
-      el('div', { text: STORE.name, style: 'font-size:15px;letter-spacing:.08em;' }),
-      el('div.tiny.muted', { text: STORE.address, style: 'line-height:1.8;' }),
-      el('div.tiny.muted', { text: `营业 ${STORE.hours}` }),
-      el('a.btn.btn--block', { href: `tel:${STORE.phone}` }, [icon('phone'), `打给店里 ${STORE.phone}`]),
-    ]),
+      el('div', { text: s.name, style: 'font-size:15px;letter-spacing:.08em;' }),
+      el('div.tiny.muted', { text: s.address, style: 'line-height:1.8;' }),
+      el('div.tiny.muted', { text: `营业 ${s.hours}` }),
+      s.phone ? el('a.btn.btn--block', { href: `tel:${s.phone}` }, [icon('phone'), `打给店里 ${s.phone}`]) : null,
+    ].filter(Boolean)),
   ]);
 }
 
 export async function mount(root, ctx) {
-  const { el, axingSay, avatar } = ctx.ui;
-  // app.js 注入的 ctx.api 是 api.js 的模块命名空间（{ ApiError, api }），
-  // 真正的请求对象在 ctx.api.api 上；这里两种形状都兼容。
+  const { el, icon, axingSay, avatar } = ctx.ui;
   const api = (ctx.api && ctx.api.api) || ctx.api || {};
+  const cleanups = [];
   const stack = el('div.stack');
   root.appendChild(stack);
 
-  // ---------- 顶部说明 ----------
-  stack.appendChild(el('div.row', {}, [
-    avatar('lg'),
-    el('div.grow', {}, [
-      el('h2.sec-title', { text: '我的', style: 'font-size:21px;margin:2px 0 4px;' }),
-      el('p.tiny.muted', { text: '登录后，方案和试摆记录都记在你手机号下' }),
-    ]),
-  ]));
+  // ---------- 顶部头像与说明 ----------
+  const headerSlot = el('div');
+  function paintHeader() {
+    headerSlot.replaceChildren(el('div.row', {}, [
+      avatar('lg'),
+      el('div.grow', {}, [
+        el('h2.sec-title', { text: '我的', style: 'font-size:21px;margin:2px 0 4px;' }),
+        el('p.tiny.muted', { text: '登录后，方案、试摆图和预约记录都记在你手机号下' }),
+      ]),
+    ]));
+  }
+  paintHeader();
+  stack.appendChild(headerSlot);
 
   // ---------- 登录 / 已登录 ----------
   const authSlot = el('div');
   stack.appendChild(authSlot);
+  let smsTimer = null;
 
   function renderLoggedIn(phone) {
+    const s = currentStore(ctx);
     authSlot.textContent = '';
     authSlot.appendChild(el('div.card', {}, [
       el('div.card__body.stack.stack--sm', {}, [
@@ -73,12 +94,14 @@ export async function mount(root, ctx) {
             el('div.tiny.muted', { text: '已登录', style: 'letter-spacing:.24em;' }),
             el('div', { text: phone, style: 'font-size:17px;letter-spacing:.08em;margin-top:2px;' }),
           ]),
-          el('div.ax-avatar', { text: '杏' }),
+          avatar('sm'),
         ]),
-        axingSay('登录好啦。你保存的方案和预约，阿杏都记在这个手机号下。', { small: true }),
+        axingSay(`登录好啦。您在本店的试摆方案、小样申领和预约记录，${s.ipName}都记在这个手机号下。`, { small: true }),
         el('button.btn.btn--ghost.btn--block', {
-          type: 'button', text: '退出登录',
-          onclick: () => {
+          type: 'button',
+          text: '退出登录',
+          onclick: async () => {
+            try { await api.logout(); } catch { /* ignore */ }
             ctx.setState({ phone: '' });
             ctx.toast('已退出，本机不保留手机号了');
             renderLoggedOut();
@@ -86,30 +109,64 @@ export async function mount(root, ctx) {
         }),
       ]),
     ]));
+    if (ctx.isMultiTenant) refreshTenantRecords();
   }
 
   function renderLoggedOut() {
     authSlot.textContent = '';
+    if (smsTimer) { clearInterval(smsTimer); smsTimer = null; }
     const phoneInput = el('input', { id: 'ax-me-phone', type: 'tel', placeholder: '11 位手机号', maxlength: '11', inputmode: 'numeric', autocomplete: 'tel' });
-    const codeInput = el('input', { id: 'ax-me-code', type: 'text', placeholder: '验证码', maxlength: '6', inputmode: 'numeric' });
+    const codeInput = el('input', { id: 'ax-me-code', type: 'text', placeholder: '6 位短信验证码', maxlength: '6', inputmode: 'numeric', style: 'flex:1;min-width:0;' });
+    const sendCodeBtn = el('button.btn.btn--ghost', {
+      type: 'button',
+      text: '获取验证码',
+      style: 'flex:0 0 auto;min-height:44px;padding:8px 14px;white-space:nowrap;',
+    });
     const btn = el('button.btn.btn--apricot.btn--block.btn--lg', { type: 'button', id: 'ax-me-login', text: '登录' });
     const line = el('div.loading-line');
     let busy = false;
+
+    sendCodeBtn.addEventListener('click', async () => {
+      const phone = phoneInput.value.trim();
+      if (!/^1[3-9]\d{9}$/.test(phone)) { ctx.toast('请先填写 11 位手机号'); phoneInput.focus(); return; }
+      sendCodeBtn.disabled = true;
+      try {
+        const res = await api.sendCode(phone);
+        const hintCode = res && (res.devCode || res.debugCode || res.code);
+        ctx.toast(hintCode ? `短信验证码已发送（调试码：${hintCode}）` : '短信验证码已发送，请注意查收');
+        let sec = 60;
+        sendCodeBtn.textContent = `${sec}s 后重发`;
+        smsTimer = setInterval(() => {
+          sec -= 1;
+          if (sec <= 0) {
+            clearInterval(smsTimer);
+            smsTimer = null;
+            sendCodeBtn.disabled = false;
+            sendCodeBtn.textContent = '获取验证码';
+          } else {
+            sendCodeBtn.textContent = `${sec}s 后重发`;
+          }
+        }, 1000);
+      } catch (err) {
+        sendCodeBtn.disabled = false;
+        ctx.toast(ctx.humanError(err));
+      }
+    });
 
     async function submit() {
       if (busy) return;
       const phone = phoneInput.value.trim();
       const code = codeInput.value.trim();
-      if (!/^1\d{10}$/.test(phone)) { ctx.toast('手机号填 11 位数字'); phoneInput.focus(); return; }
-      if (!code) { ctx.toast('验证码填 123456（体验版）'); codeInput.focus(); return; }
+      if (!/^1[3-9]\d{9}$/.test(phone)) { ctx.toast('手机号填 11 位数字'); phoneInput.focus(); return; }
+      if (!code) { ctx.toast('请先获取并填写短信验证码'); codeInput.focus(); return; }
       busy = true;
       btn.disabled = true;
       btn.textContent = '正在登录…';
-      line.textContent = '阿杏正在核对…';
+      line.textContent = '正在核对短信验证码…';
       try {
         const data = await api.login(phone, code);
         const realPhone = (data && data.user && data.user.phone) || phone;
-        ctx.setState({ phone: realPhone });
+        ctx.setState({ phone: realPhone, isLeadUnlocked: true });
         ctx.toast(`登录成功，${realPhone}`);
         renderLoggedIn(realPhone);
       } catch (err) {
@@ -130,14 +187,13 @@ export async function mount(root, ctx) {
       el('div.card__body', {}, [
         el('div.field', {}, [el('span', { text: '手机号' }), phoneInput]),
         el('div.field', {}, [
-          el('span', { text: '验证码' }),
-          codeInput,
-          el('div.tiny.muted', { text: '验证码固定 123456（体验版）', style: 'margin-top:4px;' }),
+          el('span', { text: '短信验证码' }),
+          el('div.row', { style: 'gap:8px;' }, [codeInput, sendCodeBtn]),
         ]),
         btn,
         line,
         el('p.tiny.muted.center', {
-          text: '不登录也能看家具、试摆、预约；登录只是方便找回你的方案。',
+          text: '不登录也能看家具、试摆、存方案；登录可解锁直享价并同步您的专属记录。',
           style: 'margin-top:12px;line-height:1.8;',
         }),
       ]),
@@ -147,39 +203,186 @@ export async function mount(root, ctx) {
   if (ctx.state.phone) renderLoggedIn(ctx.state.phone);
   else renderLoggedOut();
 
-  // 有历史会话（cookie）就自动认出来
   api.me().then((data) => {
     const p = data && data.user && data.user.phone;
     if (p && !ctx.state.phone) {
-      ctx.setState({ phone: p });
+      ctx.setState({ phone: p, isLeadUnlocked: true });
       renderLoggedIn(p);
     }
   }).catch(() => { /* 未登录，静默 */ });
 
-  // 别处登录了（比如语音页引导登录），这里跟着变
-  const off = ctx.on('state:changed', (s) => {
-    const shown = authSlot.querySelector('#ax-me-phone');
-    if (s.phone && !shown) renderLoggedIn(s.phone);
-    if (!s.phone && shown) renderLoggedOut();
-  });
+  // 修复原登录状态监听写反的 Bug：#ax-me-phone 存在意味着当前正显示「未登录表单」！
+  cleanups.push(ctx.on('state:changed', (s) => {
+    const showingLoginForm = Boolean(authSlot.querySelector('#ax-me-phone'));
+    if (s.phone && showingLoginForm) renderLoggedIn(s.phone);
+    if (!s.phone && !showingLoginForm) renderLoggedOut();
+  }));
 
-  // ---------- 入口列表 ----------
-  stack.appendChild(el('div', {}, [
-    el('p.sec-eyebrow', { text: 'MY STUFF' }),
-    el('div.stack.stack--sm', {}, [
-      entryRow(ctx, { icon: 'receipt', title: '我的订单', desc: '下单的家具在这儿查', href: '/my-orders' }),
-      entryRow(ctx, { icon: 'home', title: '我的家', desc: '全屋分析、家里摆过的样子', href: '/my-home' }),
-      entryRow(ctx, { icon: 'image', title: '我的生成记录', desc: 'AI 合成过的图和方案', href: '/my-generations' }),
-      entryRow(ctx, { icon: 'calendar', title: '我的预约', desc: '约了哪天到店，一看就知道', onclick: () => ctx.go('view-booking') }),
-      entryRow(ctx, { icon: 'pin', title: '到店预约', desc: '挑个日子来店里坐坐', onclick: () => ctx.go('view-booking') }),
+  // ---------- 长辈大字语音模式开关 ----------
+  const elderlyBtn = el('button.btn.btn--ghost', {
+    type: 'button',
+    style: 'min-height:44px;padding:8px 16px;flex:0 0 auto;',
+    onclick: () => {
+      if (ctx.toggleElderlyMode) ctx.toggleElderlyMode();
+      ctx.toast(ctx.isElderlyMode && ctx.isElderlyMode() ? '已开启大字长辈模式' : '已切换回标准字号');
+    },
+  });
+  const syncElderlyBtn = () => {
+    const on = Boolean(ctx.isElderlyMode && ctx.isElderlyMode());
+    elderlyBtn.textContent = on ? '已开启 · 点此恢复' : '开启大字模式';
+    elderlyBtn.className = on ? 'btn btn--apricot' : 'btn btn--ghost';
+  };
+  syncElderlyBtn();
+  cleanups.push(ctx.on('elderly:changed', syncElderlyBtn));
+
+  stack.appendChild(el('div.card', {}, [
+    el('div.card__body.row.row--between', { style: 'gap:12px;' }, [
+      el('div.grow', {}, [
+        el('div', { text: '大字长辈模式', style: 'font-size:15px;font-weight:400;' }),
+        el('div.tiny.muted', { text: '放大正文字号至 1.25 倍，增大按钮与电话显示，爸妈看图问价更轻松', style: 'margin-top:2px;' }),
+      ]),
+      elderlyBtn,
     ]),
   ]));
 
-  // ---------- 门店信息 ----------
+  // ---------- 多租户页内「本厂记录」（预约 / 小样 / 视频看厂 / 选配单 / 试摆记录） ----------
+  const recordsSlot = el('div.stack.stack--sm');
+  let activeRecordTab = 'leads';
+
+  async function refreshTenantRecords() {
+    if (!ctx.isMultiTenant) return;
+    recordsSlot.replaceChildren(el('div.loading-line', { text: '正在加载本展厅记录…' }));
+
+    const tabs = el('div.ax-record-tabs', {}, [
+      el('button.chip', {
+        type: 'button',
+        text: '预约 / 小样 / 看厂 / 选配',
+        class: activeRecordTab === 'leads' ? 'active' : '',
+        onclick: () => { activeRecordTab = 'leads'; refreshTenantRecords(); },
+      }),
+      el('button.chip', {
+        type: 'button',
+        text: '我的试摆记录',
+        class: activeRecordTab === 'tryons' ? 'active' : '',
+        onclick: () => { activeRecordTab = 'tryons'; refreshTenantRecords(); },
+      }),
+    ]);
+
+    const body = el('div.stack.stack--sm');
+    if (activeRecordTab === 'leads') {
+      try {
+        const data = await api.myLeads(ctx.state.phone || '');
+        const leads = (data && (data.leads || data.appointments)) || [];
+        const visibleLeads = leads.filter((l) => (l.leadType || l.lead_type) !== 'tryon_radar');
+        if (!visibleLeads.length) {
+          body.appendChild(el('div.empty', { text: '在本展厅暂无预约、小样或视频看厂记录' }));
+        } else {
+          visibleLeads.forEach((l) => {
+            const typeKey = l.leadType || l.lead_type || 'appointment';
+            const when = [l.visitDate || l.visit_date || (l.createdAt || l.created_at || '').slice(0, 10), l.visitSlot || l.visit_slot]
+              .filter(Boolean).join(' ');
+            body.appendChild(el('div.card', {}, [
+              el('div.card__body.stack.stack--sm', { style: 'gap:6px;' }, [
+                el('div.row.row--between', {}, [
+                  el('strong', { text: LEAD_TYPE_LABEL[typeKey] || '服务登记', style: 'font-size:14px;font-weight:500;' }),
+                  el('span.tiny.muted', { text: l.status || '已收到' }),
+                ]),
+                el('div.tiny.muted', { text: `编号 ${l.id || '—'} · ${when}` }),
+                l.note ? el('div', { text: l.note, style: 'font-size:12.5px;color:var(--c-gray);line-height:1.5;' }) : null,
+              ].filter(Boolean)),
+            ]));
+          });
+        }
+      } catch {
+        body.appendChild(el('div.empty', { text: '登录后可同步查看您在本展厅的全部预约与小样记录' }));
+      }
+    } else {
+      try {
+        const data = await api.listTryonJobs();
+        const jobs = (data && (data.jobs || data.tryons || (Array.isArray(data) ? data : []))) || [];
+        if (!jobs.length) {
+          body.appendChild(el('div.empty', { text: '还没有试摆记录，传一张客厅照马上试摆！' }));
+        } else {
+          jobs.slice(0, 10).forEach((j) => {
+            const resUrl = j.resultImageUrl || j.result_image_url || '';
+            const rUrl = j.roomUrl || j.room_url || '';
+            body.appendChild(el('div.card', {}, [
+              el('div.card__body.stack.stack--sm', { style: 'gap:8px;' }, [
+                el('div.row.row--between', {}, [
+                  el('span', { text: (j.createdAt || j.created_at || '').slice(0, 16).replace('T', ' '), style: 'font-size:12px;' }),
+                  el('span.tiny.muted', { text: j.status === 'completed' ? '已完成' : (j.status || '处理中') }),
+                ]),
+                (resUrl || rUrl) ? el('div.ax-plan-thumbs', {}, [
+                  resUrl ? el('div.ax-plan-thumb', {
+                    onclick: () => ctx.ui.showImageModal({ title: '历史 AI 试摆图', dataUrl: resUrl, filename: `tryon-${j.id}.png` }),
+                  }, [el('img', { src: resUrl, alt: '试摆图' }), el('span', { text: '试摆图' })]) : null,
+                  rUrl ? el('div.ax-plan-thumb', {}, [el('img', { src: rUrl, alt: '原客厅' }), el('span', { text: '客厅原图' })]) : null,
+                ].filter(Boolean)) : null,
+                j.sizeCheckText ? el('div.tiny.muted', { text: j.sizeCheckText }) : null,
+              ].filter(Boolean)),
+            ]));
+          });
+        }
+      } catch {
+        body.appendChild(el('div.empty', { text: '暂未获取到试摆记录，快去试摆一张吧' }));
+      }
+    }
+
+    recordsSlot.replaceChildren(
+      el('p.sec-eyebrow', { text: 'MY SHOWROOM RECORDS · 本展厅记录' }),
+      tabs,
+      body,
+    );
+  }
+
+  if (ctx.isMultiTenant) {
+    stack.appendChild(recordsSlot);
+    refreshTenantRecords();
+  }
+
+  // ---------- 页内快捷入口（彻底去除硬跳 /my-orders 导致跳出新界面的断裂体验，严格私域隔离） ----------
+  const quickRows = [
+    entryRow(ctx, { icon: 'spark', title: '我的搭配方案', desc: '查看已保存的试摆效果图、整屋组合总价与家庭投票', onclick: () => ctx.go('view-plans') }),
+    entryRow(ctx, { icon: 'camera', title: 'AI 客厅试摆', desc: '传客厅照或用 3 秒样板间，实时卷帘对比效果', onclick: () => ctx.go('view-tryon') }),
+    entryRow(ctx, { icon: 'calendar', title: '预约到店 / 查预约', desc: '约好哪天到店坐一坐，或查已有预约单', onclick: () => ctx.go('view-booking') }),
+    entryRow(ctx, {
+      icon: 'swatch',
+      title: '申领皮布 / 木色实物小样',
+      desc: '顺丰寄小样回家对自然光，零色差更放心',
+      onclick: () => ctx.chat && ctx.chat.openConversionCard && ctx.chat.openConversionCard('swatch_sample'),
+    }),
+    entryRow(ctx, {
+      icon: 'video',
+      title: '预约视频看车间实物',
+      desc: '连线展厅实拍按压回弹与实木内架',
+      onclick: () => ctx.chat && ctx.chat.openConversionCard && ctx.chat.openConversionCard('factory_live_walk'),
+    }),
+  ];
+
   stack.appendChild(el('div', {}, [
-    el('p.sec-eyebrow', { text: 'STORE' }),
-    storeCard(ctx),
+    el('p.sec-eyebrow', { text: 'MY STUFF' }),
+    el('div.stack.stack--sm', {}, quickRows),
   ]));
 
-  return () => off();
+  // ---------- 动态门店信息 ----------
+  const storeSlot = el('div');
+  const paintStore = () => {
+    storeSlot.replaceChildren(
+      el('p.sec-eyebrow', { text: 'STORE' }),
+      storeCard(ctx),
+    );
+  };
+  paintStore();
+  stack.appendChild(storeSlot);
+
+  cleanups.push(ctx.on('brand:updated', () => {
+    paintHeader();
+    paintStore();
+    if (ctx.state.phone) renderLoggedIn(ctx.state.phone);
+  }));
+
+  return () => {
+    if (smsTimer) clearInterval(smsTimer);
+    cleanups.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
+  };
 }

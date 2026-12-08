@@ -1,52 +1,88 @@
-// 阿杏前端 API 封装：统一 {success,data} / {success,error} 解析，失败抛 ApiError
-// 所有路径都是现有后端（server.js）已实现的接口，无新增依赖。
+// 阿杏 / 多租户白标展厅前端 API 封装：
+// - /axing 路径保持 100% 既有 /api/* 请求与 ax-anon-id 兼容
+// - /s/:slug 路径自动切换 /api/t/:slug/* 与 tenant:<slug>:anon-id 隔离
+// 统一 {success,data} / {success,error} 解析，失败抛 ApiError。
 
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, code = '') {
     super(message || '网络开小差了，请再试一次');
     this.name = 'ApiError';
     this.status = status || 0;
+    this.code = code || '';
   }
+}
+
+export function getTenantContext() {
+  const pathname = (typeof window !== 'undefined' && window.location && window.location.pathname) || '';
+  const search = (typeof window !== 'undefined' && window.location && window.location.search) || '';
+  const match = pathname.match(/^\/s\/([a-zA-Z0-9_-]+)(?:\/|$)/);
+  const params = new URLSearchParams(search);
+  const tenantSlug = match ? match[1] : null;
+  return {
+    isMultiTenant: Boolean(tenantSlug),
+    tenantSlug,
+    avatarId: (params.get('avatar') || '').trim(),
+    shareToken: (params.get('share') || params.get('scene') || '').trim(),
+  };
+}
+
+function apiPrefix() {
+  const { isMultiTenant, tenantSlug } = getTenantContext();
+  return isMultiTenant ? `/api/t/${encodeURIComponent(tenantSlug)}` : '/api';
 }
 
 async function parse(res) {
   let body = null;
   try { body = await res.json(); } catch { /* 非 JSON */ }
   if (!res.ok || !body || body.success === false) {
-    throw new ApiError(body && body.error, res.status);
+    throw new ApiError(body && body.error, res.status, body && body.code);
   }
-  // 多数端点走 ok() 包 { success, data }；少数公开端点（如 /api/tryon/presets）
-  // 直接返回业务对象，没有 data 层，这里回退成 body 本身
+  // 多数端点走 ok() 包 { success, data }；少数公开端点直接返回业务对象
   return body.data !== undefined ? body.data : body;
 }
 
-// 这台浏览器的随机串，用来把「匿名试摆」和它的生成记录对上。
-// 没登录时 userPhone 是空的，生成记录对顾客就是不可见的——想回看「刚那次成没成、
-// 为什么」只能靠它。格式必须和服务端 normalizeAnonId 的正则一致：ax-anon-<hex>。
-const ANON_ID_KEY = 'ax-anon-id';
+// 匿名浏览器随机串：
+// - /axing 保持原键 ax-anon-id
+// - /s/:slug 按租户命名空间隔离 tenant:<slug>:anon-id
 export function getAnonId() {
+  const { isMultiTenant, tenantSlug } = getTenantContext();
+  const key = isMultiTenant ? `tenant:${tenantSlug}:anon-id` : 'ax-anon-id';
   try {
-    let v = localStorage.getItem(ANON_ID_KEY);
+    let v = localStorage.getItem(key);
     if (!v) {
       const buf = new Uint8Array(12);
-      (window.crypto && crypto.getRandomValues) ? crypto.getRandomValues(buf) : buf.forEach((_, i) => { buf[i] = Math.floor(Math.random() * 256); });
+      if (typeof window !== 'undefined' && window.crypto && crypto.getRandomValues) {
+        crypto.getRandomValues(buf);
+      } else {
+        buf.forEach((_, i) => { buf[i] = Math.floor(Math.random() * 256); });
+      }
       v = `ax-anon-${Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')}`;
-      localStorage.setItem(ANON_ID_KEY, v);
+      localStorage.setItem(key, v);
     }
     return v;
   } catch {
-    return '';   // 隐私模式 / localStorage 被禁：不报错，就是少了回看能力
+    return '';
   }
+}
+
+function withTenantHeaders(options = {}) {
+  const { isMultiTenant } = getTenantContext();
+  if (!isMultiTenant) return options;
+  const headers = new Headers(options.headers || {});
+  const anonId = getAnonId();
+  if (anonId && !headers.has('X-Anon-Id')) headers.set('X-Anon-Id', anonId);
+  return { ...options, credentials: options.credentials || 'same-origin', headers };
 }
 
 async function req(path, options = {}) {
   let res;
   try {
-    res = await fetch(path, options);
+    res = await fetch(path, withTenantHeaders(options));
   } catch {
     throw new ApiError('网络不给力，检查一下网络再试', 0);
   }
-  return parse(res);}
+  return parse(res);
+}
 
 function json(body) {
   return {
@@ -57,11 +93,6 @@ function json(body) {
 }
 
 // ---------------------------------------------------------------- SSE 流式问答
-// fetch 没有 EventSource 的自动解析，必须自己读 reader 切帧。
-// 后端 /api/chat/guide/stream 的帧格式固定为 `data: {json}\n\n`，
-// 事件类型：status / thinking / tool / delta / done / error。
-
-/** 从 SSE 缓冲里切出完整帧。返回 [帧数组, 剩余不完整缓冲]。 */
 function splitSseFrames(buffer) {
   const frames = [];
   let rest = buffer;
@@ -71,7 +102,6 @@ function splitSseFrames(buffer) {
     frames.push(rest.slice(0, idx));
     rest = rest.slice(idx + 2);
   }
-  // 兼容 \r\n\r\n 分隔（后端不产，代理层可能改）
   if (frames.length === 0) {
     const idx = rest.indexOf('\r\n\r\n');
     if (idx !== -1) {
@@ -82,7 +112,6 @@ function splitSseFrames(buffer) {
   return [frames, rest];
 }
 
-/** 一帧 SSE → 事件对象（剥 data: 前缀后 JSON.parse）；非 data 帧返回 null */
 function parseSseFrame(frame) {
   let payload = null;
   for (const rawLine of frame.split('\n')) {
@@ -93,50 +122,41 @@ function parseSseFrame(frame) {
   try { return JSON.parse(payload); } catch { return null; }
 }
 
-/**
- * SSE 流式导购问答（Agents SDK Runner stream + toTextStream）。
- * @param {{ message: string, history?: Array<{role:string,content:string}> }} input
- * @param {{
- *   onStatus?: (info: object) => void,
- *   onThinking?: (text: string) => void,
- *   onTool?: (name: string) => void,
- *   onDelta?: (text: string) => void,
- *   onDone?: (reply: string) => void,
- *   onError?: (message: string) => void,
- * }} handlers
- * @returns {{ abort(): void }}
- */
-function chatGuideStream(input, handlers = {}) {
+function chatGuideStreamImpl(input, handlers = {}) {
   const ac = new AbortController();
   const decoder = new TextDecoder();
+  const { isMultiTenant, avatarId } = getTenantContext();
+  const streamUrl = `${apiPrefix()}/chat/guide/stream`;
+  const payload = isMultiTenant
+    ? { ...input, avatarId: input.avatarId || avatarId || undefined, anonId: getAnonId() || undefined }
+    : input;
 
   const run = async () => {
     let res;
     try {
-      res = await fetch('/api/chat/guide/stream', {
-        ...json(input),
+      res = await fetch(streamUrl, withTenantHeaders({
+        ...json(payload),
         signal: ac.signal,
-      });
-    } catch (err) {
-      if (ac.signal.aborted) return;                    // 主动 abort：不算错误
+      }));
+    } catch {
+      if (ac.signal.aborted) return;
       (handlers.onError || (() => {}))('网络不给力，检查一下网络再试');
       return;
     }
 
-    // 429/503/参数错：后端用 JSON 报错而不是开 SSE
     if (!res.ok || !res.body) {
       let msg = `服务暂时不可用（${res.status}）`;
       try {
         const body = await res.json();
         if (body && body.error) msg = body.error;
-      } catch { /* 非 JSON，用默认话术 */ }
+      } catch { /* 非 JSON */ }
       (handlers.onError || (() => {}))(msg);
       return;
     }
 
     const reader = res.body.getReader();
     let buffer = '';
-    let gotDone = false;                       // 上游是否给过 done，避免尾部兜底覆盖真回复
+    let gotDone = false;
     try {
       for (;;) {
         const { value, done } = await reader.read();
@@ -155,16 +175,17 @@ function chatGuideStream(input, handlers = {}) {
               handlers.onThinking && handlers.onThinking(ev.text);
               break;
             case 'tool':
-              // 第二个参数是工具返回的商品数组（含 image）。老后端只发 name，
-              // products 为 undefined，调用方按「没有图」处理即可。
               handlers.onTool && handlers.onTool(ev.name, ev.products);
+              break;
+            case 'card':
+              handlers.onCard && handlers.onCard(ev.card || ev);
               break;
             case 'delta':
               handlers.onDelta && handlers.onDelta(ev.text);
               break;
             case 'done':
               gotDone = true;
-              handlers.onDone && handlers.onDone(ev.reply);
+              handlers.onDone && handlers.onDone(ev.reply, ev);
               break;
             case 'error':
               handlers.onError && handlers.onError(ev.error);
@@ -174,10 +195,8 @@ function chatGuideStream(input, handlers = {}) {
           }
         }
       }
-      // 流正常结束但上游没给 done（连接被截断）：补一次空串兜底，
-      // 让调用方能收尾，不要把用户晾在「正在想」里
       if (!gotDone) (handlers.onDone || (() => {}))('');
-    } catch (err) {
+    } catch {
       if (!ac.signal.aborted) {
         (handlers.onError || (() => {}))('对话连接断了，再说一次好不好？');
       }
@@ -193,63 +212,392 @@ function chatGuideStream(input, handlers = {}) {
   };
 }
 
+// ---------------------------------------------------------------- 本地非标家具算价镜像（兜底/离线）
+const DEFAULT_FABRIC_PALETTE = [
+  { code: 'A', name: 'A级纳米防猫抓科技布', surchargeRatio: 0, extraPer10cmFen: 28000 },
+  { code: 'B', name: 'B级高克重雪尼尔提花', surchargeRatio: 0.15, extraPer10cmFen: 35000 },
+  { code: 'C', name: 'C级超纤生态纳帕皮', surchargeRatio: 0.30, extraPer10cmFen: 42000 },
+  { code: 'D', name: 'D级意大利进口头层纳帕牛皮', surchargeRatio: 0.55, extraPer10cmFen: 58000 },
+];
+
+function fmtFen(fen) {
+  const n = Math.max(0, Math.round(Number(fen) || 0));
+  if (n <= 0) return '¥0';
+  return `¥${Math.round(n / 100).toLocaleString('zh-CN')}`;
+}
+
+export function localCalculateCustomPrice({
+  basePriceFen = 498000,
+  fabricGrade = 'A',
+  extraCm = 0,
+  chaiseSide = 'none',
+  fabricPalette = [],
+} = {}) {
+  const baseFen = Math.max(100000, Math.round(Number(basePriceFen) || 498000));
+  const palette = Array.isArray(fabricPalette) && fabricPalette.length ? fabricPalette : DEFAULT_FABRIC_PALETTE;
+  const code = String(fabricGrade || 'A').toUpperCase();
+  const fabric = palette.find((f) => String(f.code).toUpperCase() === code) || palette[0];
+  const surchargeRatio = Number(fabric.surchargeRatio) || 0;
+  const fabricSurchargeFen = Math.round(baseFen * surchargeRatio);
+  const steps10cm = Math.round((Number(extraCm) || 0) / 10);
+  const per10cmFen = Number(fabric.extraPer10cmFen) || 30000;
+  const lengthAdjustmentFen = Math.max(-Math.round(baseFen * 0.35), steps10cm * per10cmFen);
+  const totalPriceFen = Math.max(0, baseFen + fabricSurchargeFen + lengthAdjustmentFen);
+  const side = ['left', 'right', 'none'].includes(String(chaiseSide).toLowerCase())
+    ? String(chaiseSide).toLowerCase()
+    : 'none';
+  const guardMap = {
+    left: '【方向防呆确认】人站在沙发正对面、面向沙发正看：贵妃躺位在您的左侧（左手边）',
+    right: '【方向防呆确认】人站在沙发正对面、面向沙发正看：贵妃躺位在您的右侧（右手边）',
+    none: '直排无贵妃位（人站沙发正对面看左右对称）',
+  };
+  const breakdown = [
+    { label: '标准母版基准价', amountFen: baseFen, formatted: fmtFen(baseFen) },
+    {
+      label: `面料升级：${fabric.name}${surchargeRatio > 0 ? ` (+${Math.round(surchargeRatio * 100)}%)` : '（标配含）'}`,
+      amountFen: fabricSurchargeFen,
+      formatted: fabricSurchargeFen > 0 ? `+${fmtFen(fabricSurchargeFen)}` : '¥0',
+    },
+  ];
+  if (steps10cm !== 0) {
+    breakdown.push({
+      label: `非标改尺：${steps10cm > 0 ? '加长' : '缩短'} ${Math.abs(steps10cm * 10)}cm（${fmtFen(per10cmFen)}/10cm）`,
+      amountFen: lengthAdjustmentFen,
+      formatted: `${lengthAdjustmentFen >= 0 ? '+' : '-'}${fmtFen(Math.abs(lengthAdjustmentFen))}`,
+    });
+  }
+  return {
+    basePriceFen: baseFen,
+    fabricGrade: fabric.code,
+    fabricName: fabric.name,
+    extraCm: steps10cm * 10,
+    totalPriceFen,
+    totalPriceYuan: Math.round(totalPriceFen / 100),
+    formattedTotal: fmtFen(totalPriceFen),
+    chaiseSide: side,
+    chaiseGuardText: guardMap[side],
+    elevatorCheckTip: '下单前请确认入户电梯门宽 ≥ 85cm、通道转角可进场。',
+    breakdown,
+  };
+}
+
 export const api = {
+  // 多租户展厅初始化（仅 /s/:slug 调用）
+  bootstrap: (avatarId = '') => {
+    const q = avatarId ? `?avatar=${encodeURIComponent(avatarId)}` : '';
+    return req(`${apiPrefix()}/bootstrap${q}`);
+  },
+
   // 商品
-  products: () => req('/api/products'),
-  product: (id) => req(`/api/products/${encodeURIComponent(id)}`),
+  products: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req(`${apiPrefix()}/products${suffix}`);
+  },
+  product: (id) => req(`${apiPrefix()}/products/${encodeURIComponent(id)}`),
+
   // 试摆预设 prompt（自然/暖光/…）
-  presets: () => req('/api/tryon/presets'),
-  // 阿杏文字对话（Markdown 回复）
-  chatGuide: (message, history = []) =>
-    req('/api/chat/guide', json({ message, history })),
-  // 阿杏文字对话（SSE 流式，Agents SDK Runner stream）。chat-core.js 默认走这条。
-  // handlers = {onStatus,onThinking,onTool,onDelta,onDone,onError}，返回 { abort }
+  presets: async () => {
+    try {
+      return await req(`${apiPrefix()}/tryon/presets`);
+    } catch (err) {
+      if (getTenantContext().isMultiTenant) return req('/api/tryon/presets');
+      throw err;
+    }
+  },
+
+  // 文字对话（非流式）
+  chatGuide: (message, history = []) => {
+    const { isMultiTenant, avatarId } = getTenantContext();
+    return req(`${apiPrefix()}/chat/guide`, json(
+      isMultiTenant ? { message, history, avatarId: avatarId || undefined, anonId: getAnonId() || undefined } : { message, history },
+    ));
+  },
+
+  // 文字对话（SSE 流式）。保留三参签名供 chat-core 静态识别。
   chatGuideStream: (message, history = [], handlers = {}) =>
-    chatGuideStream({ message, history }, handlers),
-  // 阿杏语音：传 WAV/MP3 Blob，回 { userText, reply, audioBase64, audioMime }
+    chatGuideStreamImpl({ message, history }, handlers),
+
+  // 语音导购
   voiceAsk: (audioBlob) => {
     const fd = new FormData();
     fd.append('audio', audioBlob, 'voice.wav');
-    return req('/api/voice/ask', { method: 'POST', body: fd });
+    const { isMultiTenant, avatarId } = getTenantContext();
+    if (isMultiTenant && avatarId) fd.append('avatarId', avatarId);
+    return req(`${apiPrefix()}/voice/ask`, { method: 'POST', body: fd });
   },
-  voiceStatus: () => req('/api/voice/status'),
-  // 客厅照上传（multipart file）→ { url, filename }
+  voiceStatus: async () => {
+    try {
+      return await req(`${apiPrefix()}/voice/status`);
+    } catch (err) {
+      if (getTenantContext().isMultiTenant) return req('/api/voice/status');
+      throw err;
+    }
+  },
+
+  // 客厅照上传
   uploadRoom: (file, extra = {}) => {
     const fd = new FormData();
     fd.append('file', file);
     if (extra.phone) fd.append('phone', extra.phone);
     if (extra.productId) fd.append('productId', extra.productId);
-    return req('/api/upload/room', { method: 'POST', body: fd });
+    const anonId = getAnonId();
+    if (anonId) fd.append('anonId', anonId);
+    return req(`${apiPrefix()}/upload/room`, { method: 'POST', body: fd });
   },
-  // 匿名 AI 试摆（每 IP 每天 3 次）→ { product, compositionUrl, compositionBase64, aiError, demoType, resultInfo, preset, remaining }
+
+  // 旧版匿名 AI 试摆（/axing 兼容）
   tryonAnon: ({ room, productId, prompt = '', preset = '' }) => {
     const fd = new FormData();
     fd.append('room', room);
     fd.append('productId', productId);
     if (prompt) fd.append('prompt', prompt);
     if (preset) fd.append('preset', preset);
-    // 匿名试摆也要能回看「我刚试成没有、为什么」：没登录时 userPhone 是空的，
-    // 记录就只挂在这个浏览器随机串上。它不是身份，拿不到别人的记录。
     const anonId = getAnonId();
     if (anonId) fd.append('anonId', anonId);
     return req('/api/tryon/ai-anon', { method: 'POST', body: fd });
   },
-  // 下单（也用于「预约到店体验」）
-  createOrder: (payload) => req('/api/orders', json(payload)),
-  // 到店预约（阿杏新增接口）
-  createAppointment: (payload) => req('/api/appointments', json(payload)),
-  appointmentsByPhone: (phone) =>
-    req(`/api/appointments/by-phone/${encodeURIComponent(phone)}`),
-  // 保存方案（阿杏新增接口）
-  saveScene: (payload) => req('/api/scenes', json(payload)),
-  scenesByPhone: (phone) =>
-    req(`/api/scenes/by-phone/${encodeURIComponent(phone)}`),
-  // 全屋搭配风格
-  wholeHomeStyles: () => req('/api/whole-home/styles'),
-  // 品类（含示例房间图，供「拍照上传」里的示例房间）
-  categories: () => req('/api/categories'),
-  // 顾客登录/当前用户（试摆登录引导用）
-  login: (phone, code) =>
-    req('/api/auth/login', json({ phone, code })),
-  me: () => req('/api/auth/me'),
+
+  // 旧版已登录 AI 试摆（/axing 登录后绕开匿名 3 次/IP 限流）
+  tryonAuth: ({ room, sofa, productId, prompt = '', preset = '' }) => {
+    const fd = new FormData();
+    fd.append('room', room);
+    if (sofa) fd.append('sofa', sofa);
+    fd.append('productId', productId);
+    if (prompt) fd.append('prompt', prompt);
+    if (preset) fd.append('preset', preset);
+    return req('/api/tryon/ai-custom', { method: 'POST', body: fd });
+  },
+
+  // 多租户异步试摆任务（POST /api/t/:slug/tryon/jobs）
+  createTryonJob: ({
+    room = null,
+    roomUrl = '',
+    productId,
+    productName = '',
+    productImageUrl = '',
+    preset = '',
+    prompt = '',
+    qualityTier = 'standard',
+  }) => {
+    const anonId = getAnonId();
+    if (room instanceof Blob) {
+      const fd = new FormData();
+      fd.append('room', room, room.name || 'room.jpg');
+      if (roomUrl) fd.append('roomUrl', roomUrl);
+      if (productId) fd.append('productId', productId);
+      if (productName) fd.append('productName', productName);
+      if (productImageUrl) fd.append('productImageUrl', productImageUrl);
+      if (preset) fd.append('presetId', preset);
+      if (preset) fd.append('preset', preset);
+      if (prompt) fd.append('customPrompt', prompt);
+      if (prompt) fd.append('prompt', prompt);
+      if (qualityTier) fd.append('qualityTier', qualityTier);
+      if (anonId) fd.append('anonId', anonId);
+      return req(`${apiPrefix()}/tryon/jobs`, { method: 'POST', body: fd });
+    }
+    return req(`${apiPrefix()}/tryon/jobs`, json({
+      roomUrl,
+      productId,
+      productName,
+      productImageUrl,
+      presetId: preset || 'default',
+      preset: preset || 'default',
+      customPrompt: prompt || '',
+      prompt: prompt || '',
+      qualityTier,
+      anonId,
+    }));
+  },
+  getTryonJob: (jobId) => req(`${apiPrefix()}/tryon/jobs/${encodeURIComponent(jobId)}`),
+  tryonJobEventsUrl: (jobId) => {
+    const anonId = getAnonId();
+    const q = anonId ? `?anonId=${encodeURIComponent(anonId)}` : '';
+    return `${apiPrefix()}/tryon/jobs/${encodeURIComponent(jobId)}/events${q}`;
+  },
+  listTryonJobs: () => {
+    const anonId = getAnonId();
+    const q = anonId ? `?anonId=${encodeURIComponent(anonId)}` : '';
+    return req(`${apiPrefix()}/tryon/jobs${q}`);
+  },
+
+  // 线索 / 预约 / 小样申领 / 视频看厂 / 选配确认单
+  createLead: (payload) => {
+    const anonId = getAnonId();
+    const { isMultiTenant } = getTenantContext();
+    const body = { ...payload, anonId: payload.anonId || anonId || undefined };
+    if (isMultiTenant) return req(`${apiPrefix()}/leads`, json(body));
+    // /axing 降级落到预约接口，保证任何场景都能真实提交成功
+    return req('/api/appointments', json({
+      name: payload.customerName || payload.name || '意向顾客',
+      phone: payload.customerPhone || payload.phone || '',
+      date: payload.visitDate || new Date().toISOString().slice(0, 10),
+      slot: payload.visitSlot || '下午 12:00-18:00',
+      productIds: (payload.intentItems || []).map((i) => i.productId || i.id).filter(Boolean),
+      note: `[${payload.leadType || 'lead'}] ${payload.note || payload.address || ''}`.trim().slice(0, 480),
+    }));
+  },
+  myLeads: async (phone = '') => {
+    const qs = new URLSearchParams();
+    if (phone) qs.set('phone', phone);
+    const anonId = getAnonId();
+    if (anonId) qs.set('anonId', anonId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    try {
+      return await req(`${apiPrefix()}/leads/mine${suffix}`);
+    } catch (err) {
+      if (phone) return req(`${apiPrefix()}/appointments/by-phone/${encodeURIComponent(phone)}`);
+      throw err;
+    }
+  },
+
+  // 下单（保留向后兼容）
+  createOrder: (payload) => req(`${apiPrefix()}/orders`, json(payload)),
+
+  // 到店预约
+  createAppointment: (payload) => {
+    if (!getTenantContext().isMultiTenant) {
+      return req('/api/appointments', json(payload));
+    }
+    const intentItems = (payload.productIds || []).map((id) => ({ productId: id }));
+    return req(`${apiPrefix()}/leads`, json({
+      leadType: 'appointment',
+      name: payload.name,
+      customerName: payload.name,
+      phone: payload.phone,
+      customerPhone: payload.phone,
+      date: payload.date,
+      visitDate: payload.date,
+      slot: payload.slot,
+      visitSlot: payload.slot,
+      productIds: payload.productIds || [],
+      intentItems,
+      note: payload.note || '',
+      anonId: getAnonId() || undefined,
+    }));
+  },
+  appointmentsByPhone: async (phone) => {
+    if (!getTenantContext().isMultiTenant) {
+      return req(`/api/appointments/by-phone/${encodeURIComponent(phone)}`);
+    }
+    try {
+      const data = await api.myLeads(phone);
+      const raw = data.leads || data.appointments || [];
+      return {
+        appointments: raw.map((l) => ({
+          id: l.id,
+          date: l.visitDate || l.visit_date || l.date || (l.createdAt || l.created_at || '').slice(0, 10),
+          slot: l.visitSlot || l.visit_slot || l.slot || '',
+          status: l.status || '待到店',
+          leadType: l.leadType || l.lead_type || 'appointment',
+          productNames: l.productNames || (l.intentItems || []).map((x) => x.name || x.productName || x.productId).filter(Boolean),
+          note: l.note || '',
+        })),
+      };
+    } catch {
+      return req(`${apiPrefix()}/appointments/by-phone/${encodeURIComponent(phone)}`);
+    }
+  },
+
+  // 方案保存 & 家庭群分享投票
+  saveScene: (payload) => {
+    if (!getTenantContext().isMultiTenant) {
+      return req('/api/scenes', json(payload));
+    }
+    return req(`${apiPrefix()}/scenes`, json({
+      ...payload,
+      title: payload.title || payload.name || '',
+      customerPhone: payload.customerPhone || payload.phone || '',
+      anonId: getAnonId() || undefined,
+    }));
+  },
+  scenesByPhone: async (phone) => {
+    if (!getTenantContext().isMultiTenant) {
+      return req(`/api/scenes/by-phone/${encodeURIComponent(phone)}`);
+    }
+    const qs = new URLSearchParams();
+    if (phone) qs.set('phone', phone);
+    const anonId = getAnonId();
+    if (anonId) qs.set('anonId', anonId);
+    try {
+      return await req(`${apiPrefix()}/scenes?${qs.toString()}`);
+    } catch {
+      return req(`${apiPrefix()}/scenes/by-phone/${encodeURIComponent(phone)}`);
+    }
+  },
+  getSharedScene: (token) => req(`${apiPrefix()}/scenes/shared/${encodeURIComponent(token)}`),
+  voteSharedScene: (token, payload) =>
+    req(`${apiPrefix()}/scenes/shared/${encodeURIComponent(token)}/vote`, json({
+      ...payload,
+      anonId: getAnonId() || undefined,
+    })),
+
+  // 非标家具规则算价
+  priceCalc: async (payload) => {
+    if (!getTenantContext().isMultiTenant) {
+      return localCalculateCustomPrice(payload);
+    }
+    try {
+      return await req(`${apiPrefix()}/price-calc`, json(payload));
+    } catch {
+      return localCalculateCustomPrice(payload);
+    }
+  },
+
+  // 私密新品馆口令解锁
+  unlockPasscode: (passcode) =>
+    req(`${apiPrefix()}/unlock-passcode`, json({ passcode, anonId: getAnonId() || undefined })),
+
+  // 全屋搭配风格 & 品类
+  wholeHomeStyles: () => req(`${apiPrefix()}/whole-home/styles`),
+  categories: async () => {
+    try {
+      return await req(`${apiPrefix()}/categories`);
+    } catch (err) {
+      if (getTenantContext().isMultiTenant) return req('/api/categories');
+      throw err;
+    }
+  },
+
+  // 顾客短信验证码 & 登录会话
+  sendCode: async (phone) => {
+    try {
+      return await req(`${apiPrefix()}/auth/send-code`, json({ phone }));
+    } catch (err) {
+      if (getTenantContext().isMultiTenant && err.status === 404) {
+        return req('/api/auth/send-code', json({ phone }));
+      }
+      throw err;
+    }
+  },
+  login: async (phone, code) => {
+    try {
+      return await req(`${apiPrefix()}/auth/login`, json({ phone, code, anonId: getAnonId() || undefined }));
+    } catch (err) {
+      if (getTenantContext().isMultiTenant && err.status === 404) {
+        return req('/api/auth/login', json({ phone, code }));
+      }
+      throw err;
+    }
+  },
+  logout: async () => {
+    try {
+      return await req(`${apiPrefix()}/auth/logout`, json({}));
+    } catch {
+      return req('/api/auth/logout', json({})).catch(() => ({}));
+    }
+  },
+  me: async () => {
+    try {
+      return await req(`${apiPrefix()}/auth/me`);
+    } catch (err) {
+      if (getTenantContext().isMultiTenant && err.status === 404) {
+        return req('/api/auth/me');
+      }
+      throw err;
+    }
+  },
 };

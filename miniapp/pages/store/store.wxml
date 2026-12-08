@@ -1,0 +1,298 @@
+<!-- miniapp/pages/store/store.wxml -->
+<!-- 严格单租户锁店容器：界面内绝不出现任何跨厂/跨店切换入口 -->
+
+<block wx:if="{{mode === 'webview' && !webviewError}}">
+  <web-view
+    src="{{webviewUrl}}"
+    bindmessage="onWebViewMessage"
+    bindload="onWebViewLoad"
+    binderror="onWebViewError"
+  />
+</block>
+
+<block wx:elif="{{mode === 'webview' && webviewError}}">
+  <view class="fallback-wrap" style="--brand-accent: {{brand.accentHex}};">
+    <view class="fallback-card">
+      <text class="fallback-title">{{brand.name}} 展厅加载受阻</text>
+      <text class="fallback-desc">{{webviewError}}</text>
+      <text class="fallback-tip">如在开发者工具联调，请确认已配置业务域名或使用原生壳模式继续体验。</text>
+      <button class="btn-primary" bindtap="onRetryWebView">重新打开云展厅</button>
+      <button class="btn-secondary" bindtap="onSwitchToNative">进入原生语音与拍照模式</button>
+    </view>
+  </view>
+</block>
+
+<block wx:else>
+  <view class="store-page {{largeFontMode ? 'is-large-font' : ''}}" style="--brand-accent: {{brand.accentHex}};">
+    <!-- 顶栏：白标品牌信息 + 一键直拨（≥44px 适老触控底线） -->
+    <view class="brand-header">
+      <view class="brand-identity">
+        <image
+          wx:if="{{brand.avatarImage}}"
+          class="brand-avatar"
+          src="{{brand.avatarImage}}"
+          mode="aspectFill"
+        />
+        <view wx:else class="brand-avatar-placeholder">{{brand.monogram}}</view>
+        <view class="brand-meta">
+          <text class="brand-name">{{brand.name}}</text>
+          <text class="brand-sub">{{brand.avatarName}} · {{brand.avatarTitle}}</text>
+        </view>
+      </view>
+      <view class="header-actions">
+        <view class="chip-btn" bindtap="onToggleLargeFont" hover-class="is-pressed">
+          <text>{{largeFontMode ? '标准字' : '大字版'}}</text>
+        </view>
+        <view
+          wx:if="{{brand.phone}}"
+          class="call-btn"
+          bindtap="onCallStore"
+          hover-class="is-pressed"
+        >
+          <text class="call-btn-text">拨打电话</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 专属 AI 导购欢迎卡 -->
+    <view class="hero-card">
+      <view class="hero-row">
+        <view class="hero-badge">本厂专属 AI 导购</view>
+        <text wx:if="{{phoneVerified}}" class="verified-tag">已认证 {{userPhoneMasked}}</text>
+      </view>
+      <text class="hero-greeting">{{brand.greeting}}</text>
+      <view class="hero-footer">
+        <text class="hero-address" wx:if="{{brand.address}}">{{brand.address}}</text>
+        <view class="link-btn" bindtap="onOpenWebStore" hover-class="is-pressed">
+          <text>完整 H5 展厅 →</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 能力一：原生录音语音导购（解决 iOS 微信 H5 录音兼容性） -->
+    <view class="section-card">
+      <view class="section-head">
+        <text class="section-title">语音问导购</text>
+        <text class="section-sub">原生降噪录音 · 支持方言口述需求</text>
+      </view>
+
+      <view class="voice-controls">
+        <button
+          class="voice-hold-btn {{isRecording ? 'is-recording' : ''}}"
+          bindtouchstart="onVoiceTouchStart"
+          bindtouchend="onVoiceTouchEnd"
+          bindtouchcancel="onVoiceTouchCancel"
+          disabled="{{voiceUploading}}"
+        >
+          <text wx:if="{{voiceUploading}}">正在听懂并回复...</text>
+          <text wx:elif="{{isRecording}}">松开发送（{{recordingSeconds}}秒）</text>
+          <text wx:else>按住说话 · 问尺寸/材质/搭配</text>
+        </button>
+
+        <view
+          class="voice-toggle-btn"
+          bindtap="onVoiceTapToggle"
+          hover-class="is-pressed"
+        >
+          <text>{{isRecording ? '点此结束' : '点按录'}}</text>
+        </view>
+      </view>
+
+      <view wx:if="{{voiceMessages.length > 0}}" class="voice-thread">
+        <block wx:for="{{voiceMessages}}" wx:key="id">
+          <view class="msg-bubble {{item.role === 'user' ? 'msg-user' : 'msg-ai'}}">
+            <text class="msg-role">{{item.role === 'user' ? '我' : brand.avatarName}}</text>
+            <text class="msg-text">{{item.text}}</text>
+            <view
+              wx:if="{{item.role === 'ai' && (item.audioUrl || item.audioFilePath)}}"
+              class="replay-pill"
+              data-index="{{index}}"
+              bindtap="onReplayVoice"
+              hover-class="is-pressed"
+            >
+              <text>{{playingMessageId === item.id ? '正在播报...' : '重新播放语音'}}</text>
+            </view>
+          </view>
+        </block>
+      </view>
+    </view>
+
+    <!-- 能力二：原生拍客厅照 + 选款高保真实景试摆 -->
+    <view class="section-card">
+      <view class="section-head">
+        <text class="section-title">拍客厅照 · 实景试摆</text>
+        <text class="section-sub">照片仅存国内加密私有空间，本厂独享</text>
+      </view>
+
+      <view class="room-actions">
+        <button
+          class="action-tile"
+          data-source="camera"
+          bindtap="onChooseRoomPhoto"
+          loading="{{roomUploading}}"
+        >
+          <text class="tile-main">现拍客厅照</text>
+          <text class="tile-hint">调用原生高清相机</text>
+        </button>
+        <button
+          class="action-tile"
+          data-source="album"
+          bindtap="onChooseRoomPhoto"
+          loading="{{roomUploading}}"
+        >
+          <text class="tile-main">从相册选图</text>
+          <text class="tile-hint">支持客厅/卧室实拍</text>
+        </button>
+      </view>
+
+      <view wx:if="{{roomPreviewUrl}}" class="room-preview-box">
+        <image
+          class="room-preview-img"
+          src="{{roomPreviewUrl}}"
+          mode="aspectFill"
+          data-url="{{roomPreviewUrl}}"
+          bindtap="onPreviewImage"
+        />
+        <view class="room-preview-meta">
+          <text class="status-ok">{{roomUploading ? '正在加密上传客厅照...' : '客厅照已就绪，选一款家具立即试摆'}}</text>
+        </view>
+      </view>
+
+      <!-- 本店精选款式选择（严格仅限当前租户商品） -->
+      <view class="product-strip-head">
+        <text class="strip-label">选一款本店家具</text>
+        <text class="strip-quota" wx:if="{{freeTryonRemaining !== null}}">免费剩余 {{freeTryonRemaining}} 次</text>
+      </view>
+
+      <scroll-view class="product-scroll" scroll-x="true" enable-flex="true">
+        <view class="product-list">
+          <block wx:for="{{products}}" wx:key="id">
+            <view
+              class="product-card {{selectedProductId === item.id ? 'is-selected' : ''}}"
+              data-id="{{item.id}}"
+              bindtap="onSelectProduct"
+            >
+              <image
+                wx:if="{{item.imageUrl}}"
+                class="product-thumb"
+                src="{{item.imageUrl}}"
+                mode="aspectFill"
+              />
+              <view wx:else class="product-thumb product-thumb-empty">实拍图</view>
+              <text class="product-name">{{item.name}}</text>
+              <text class="product-price">{{item.priceText}}</text>
+            </view>
+          </block>
+        </view>
+      </scroll-view>
+
+      <button
+        class="btn-primary btn-tryon"
+        bindtap="onStartTryon"
+        disabled="{{tryonBusy}}"
+        loading="{{tryonBusy}}"
+      >
+        <text wx:if="{{tryonBusy}}">{{tryonStageText || '正在生成实景试摆...'}}</text>
+        <text wx:else>把所选家具摆进我家客厅</text>
+      </button>
+
+      <!-- 异步试摆进度胶囊 + 订阅消息完成召回 -->
+      <view wx:if="{{tryonJobId && tryonStatus !== 'completed' && tryonStatus !== 'failed'}}" class="job-capsule">
+        <view class="job-capsule-top">
+          <text class="job-stage">{{tryonStageText}}</text>
+          <text class="job-percent">{{tryonProgress}}%</text>
+        </view>
+        <view class="job-bar-track">
+          <view class="job-bar-fill" style="width: {{tryonProgress}}%;"></view>
+        </view>
+        <view class="job-capsule-foot">
+          <text class="job-hint">切出微信也不用干等，开启完成提醒自动发到服务通知</text>
+          <button
+            class="btn-subscribe"
+            bindtap="onRequestSubscribe"
+            disabled="{{subscribedTryon}}"
+          >
+            {{subscribedTryon ? '已开启完成提醒' : '完成后微信提醒我'}}
+          </button>
+        </view>
+      </view>
+
+      <!-- 高信任试摆结果卡 -->
+      <view wx:if="{{tryonResultUrl}}" class="result-card">
+        <view class="result-head">
+          <text class="result-title">客厅试摆效果已生成</text>
+          <text class="result-honest">AI 实景效果图 · 仅供参考</text>
+        </view>
+        <image
+          class="result-img"
+          src="{{tryonResultUrl}}"
+          mode="widthFix"
+          data-url="{{tryonResultUrl}}"
+          bindtap="onPreviewImage"
+        />
+        <view class="result-actions">
+          <button class="btn-outline" open-type="share">发给家人微信群看看</button>
+          <button
+            class="btn-accent-sm"
+            data-trigger="store_booking"
+            bindtap="onOpenConversionAction"
+          >
+            预约到店看实物
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 能力三：高客单家具成交三卡入口（延迟手机号授权省验证费） -->
+    <view class="section-card">
+      <view class="section-head">
+        <text class="section-title">实样确认与到店体验</text>
+        <text class="section-sub">先看满意再留号，0 打扰</text>
+      </view>
+      <view class="conversion-grid">
+        <view
+          class="conversion-item"
+          data-trigger="swatch_sample"
+          bindtap="onOpenConversionAction"
+          hover-class="is-pressed"
+        >
+          <text class="conv-title">申领皮布/木色小样</text>
+          <text class="conv-desc">顺丰寄到家，自然光下对色</text>
+        </view>
+        <view
+          class="conversion-item"
+          data-trigger="store_booking"
+          bindtap="onOpenConversionAction"
+          hover-class="is-pressed"
+        >
+          <text class="conv-title">预约到店 / 视频看厂</text>
+          <text class="conv-desc">带您的试摆图直奔对应实物</text>
+        </view>
+      </view>
+
+      <button class="btn-share-wide" open-type="share">
+        转发「{{brand.name}}」专属展厅给家人商量
+      </button>
+    </view>
+
+    <!-- 延迟微信手机号授权弹窗：仅在超试摆额度 / 领小样 / 约到店时弹出 -->
+    <view wx:if="{{phoneModalVisible}}" class="modal-mask" bindtap="onClosePhoneModal">
+      <view class="modal-sheet" catchtap="onStopPropagation">
+        <text class="modal-title">{{phoneModalTitle}}</text>
+        <text class="modal-desc">{{phoneModalDesc}}</text>
+        <view class="modal-privacy">
+          <text>仅用于「{{brand.name}}」为您保存方案、邮寄小样或对接导购，绝不共享给第三方厂家。</text>
+        </view>
+        <button
+          class="btn-primary btn-phone-auth"
+          open-type="getPhoneNumber"
+          bindgetphonenumber="onGetPhoneNumber"
+          loading="{{phoneAuthorizing}}"
+        >
+          微信一键授权手机号
+        </button>
+        <button class="btn-ghost" bindtap="onClosePhoneModal">暂不授权，继续逛展厅</button>
+      </view>
+    </view>
+  </view>
+</block>

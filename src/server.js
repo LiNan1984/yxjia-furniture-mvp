@@ -20,6 +20,9 @@ import { pushOrderToWechat } from './serverchan.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// 启动时优先加载 .env（置于所有 process.env 读取之前；dotenv 默认不覆盖进程显式传入的 PORT 等变量）
+try { await import('dotenv').then(m => m.config({ quiet: true })).catch(() => {}); } catch (_) {}
+
 const PORT = process.env.PORT || 3000;
 const SELF_BASE = `http://127.0.0.1:${PORT}`;
 const ROOT = path.join(__dirname, '..');
@@ -47,12 +50,28 @@ const UPLOAD_DIRS = {
 };
 
 // TwoFish / gpt-image-2 端点（必须从环境变量读，不能在源码里硬编码）
-// 启动时自动加载 .env（用 dotenv，但避免强依赖——失败时退回环境变量）
-try { await import('dotenv').then(m=>m.config()).catch(()=>{}); } catch(_) {}
 const TWO_FISH_API_KEY = process.env.TWO_FISH_API_KEY;
-if (!TWO_FISH_API_KEY) console.warn('[warn] TWO_FISH_API_KEY 未设置：/api/tryon/ai-* 会进入兜底分支');
+if (!TWO_FISH_API_KEY) console.warn('[warn] TWO_FISH_API_KEY 未设置：/api/tryon/ai-* 会尝试国内图像上游或进入兜底分支');
 // 允许环境变量覆盖（测试指向本地 mock；生产默认两鱼官方端点）
 const TWO_FISH_EDITS_URL = process.env.TWO_FISH_EDITS_URL || 'https://twofishai.com/v1/images/edits';
+
+// 国内合规视觉与图像编辑上游（火山方舟 Seedream/Doubao + 阿里百炼 DashScope + 阶跃 Step Plan）
+const ARK_API_KEY = process.env.ARK_API_KEY || '';
+const ARK_BASE_URL = (process.env.ARK_BASE_URL || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/+$/, '');
+const ARK_VISION_URL = `${ARK_BASE_URL}/chat/completions`;
+const ARK_VISION_MODEL = process.env.ARK_VISION_MODEL || 'doubao-seed-2-1-pro-260628';
+const ARK_IMAGE_MODEL = process.env.ARK_IMAGE_MODEL || '';
+const ARK_IMAGE_URL = process.env.ARK_IMAGE_URL || `${ARK_BASE_URL}/images/generations`;
+
+const DASHSCOPE_API_KEY = process.env.DASHSCOPE_API_KEY || '';
+const DASHSCOPE_IMAGE_MODEL = process.env.DASHSCOPE_IMAGE_MODEL || 'qwen-image-edit';
+const DASHSCOPE_IMAGE_URL =
+  process.env.DASHSCOPE_IMAGE_URL ||
+  'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
+
+const STEP_API_KEY = process.env.STEP_API_KEY || '';
+const STEP_BASE_URL = (process.env.STEP_BASE_URL || 'https://api.stepfun.com/step_plan/v1').replace(/\/+$/, '');
+const STEP_VISION_MODEL = process.env.STEP_VISION_MODEL || 'step-3.7-flash';
 
 // 后台账号（生产环境必须从环境变量覆盖）
 const ADMIN_USER = process.env.ADMIN_USER || 'admin';
@@ -292,16 +311,16 @@ function recordGeneration(rec) {
   }
 }
 
-// 生成记录状态（四档，顾客一眼能分清「我真出了图」和「这只是个示意」）：
-//   success      真的把你家客厅照 + 家具图一起喂给了图像编辑模型（twofishai / 阶跃）
-//   illustration 出图了，但走的 Pollinations——它只拿客厅图做弱参考重画，
-//                实测输出和顾客的房间对不上（像素差 ~88、连 4:3 比例都保不住），
-//                所以不能叫 success，只能叫「示意图」。详见 callPollinations 注释。
+// 生成记录状态（四档，顾客一眼能分清「我真出了图」和「这只是个预览」）：
+//   success      真的把你家客厅照 + 家具图一起喂给了图像编辑模型（twofishai / 火山方舟 / 阿里百炼 / 阶跃）
+//   illustration 仅用于兼容历史已落盘的示意图记录（已下线海外匿名图床与 Pollinations）
 //   fallback     根本没调成上游，拿历史合成图 / 侧边预览 / 商品原图顶上去
 //   failed       一张图都没有
+const TRUE_COMPOSITION_TYPES = new Set(['ai-composition', 'ark-image', 'bailian-image', 'step-image']);
+
 function genStatus(demoType, hasUrl) {
   if (!hasUrl) return 'failed';
-  if (demoType === 'ai-composition' || demoType === 'step-image') return 'success';
+  if (TRUE_COMPOSITION_TYPES.has(demoType)) return 'success';
   if (demoType === 'pollinations') return 'illustration';
   return 'fallback';
 }
@@ -319,13 +338,21 @@ function describeGenResult(demoType, aiError) {
       tone: 'good', label: '真合成',
       note: '这是拿你上传的客厅照和选中的家具一起生成的，可以直接对照原房间看效果。',
     },
+    'ark-image': {
+      tone: 'good', label: '真合成',
+      note: '这是拿你上传的客厅照和选中的家具一起生成的，可以直接对照原房间看效果。',
+    },
+    'bailian-image': {
+      tone: 'good', label: '真合成',
+      note: '这是拿你上传的客厅照和选中的家具一起生成的，可以直接对照原房间看效果。',
+    },
     'step-image': {
       tone: 'good', label: '真合成（阶跃）',
       note: '这是拿你上传的客厅照和选中的家具一起生成的，可以直接对照原房间看效果。',
     },
     'pollinations': {
       tone: 'info', label: '示意图，不是你家实景',
-      note: '主合成服务这次没接通，这张图是 AI 照着家具描述重新画的示意效果，不一定是你家的户型和光线。想要看真实摆放，建议到店或稍后再试。',
+      note: '历史示意图记录，不一定是你家的户型和光线。想要看真实摆放，建议到店或重新生成。',
     },
     'cached-composition': {
       tone: 'warn', label: '历史合成图',
@@ -361,7 +388,7 @@ function normalizeAnonId(raw) {
 // 上游 503 还是超时，只能去翻日志。trace 里第一条失败记录就是原因，这里把它提上来。
 function deriveUpstreamError(trace, demoType, aiError) {
   if (aiError) return aiError;
-  if (demoType === 'ai-composition' || demoType === 'step-image') return null;  // 真合成，没有「失败原因」可言
+  if (TRUE_COMPOSITION_TYPES.has(demoType)) return null;  // 真合成，没有「失败原因」可言
   const firstBad = (Array.isArray(trace) ? trace : []).find(t => t && t.ok === false);
   if (!firstBad || !firstBad.body) return null;
   const step = firstBad.step ? `${firstBad.step}: ` : '';
@@ -863,19 +890,21 @@ async function shrinkForAI(buf) {
     .toBuffer();
 }
 
-// callTryonAI 返回结构化结果：{ buffer, demoType }
+// callTryonAI 返回结构化结果：{ buffer, demoType, trace }
 // demoType:
 //   'ai-composition'      TWO_FISH 真合成成功
-//   'step-image'          阶跃 step-image-edit-2 真合成（兜底；官方 2026-10-10 停服）
-//   'pollinations'        Pollinations.ai 真实图生图（公共免 key 兜底）
+//   'ark-image'           火山方舟（Seedream / SeedEdit）国内合规真合成
+//   'bailian-image'       阿里百炼（DashScope）国内合规真合成
+//   'step-image'          阶跃 step-image-edit-2 真合成（兜底）
 //   'cached-composition'  命中 uploads.json 里该 productId 的历史合成图
 //   'side-by-side'        side-by-side 客厅+商品 预览
 //   'product-image'       仅商品图
+// 安全基线：严禁向任何海外公共匿名图床外传顾客客厅照，所有外部上游不可用时直接降级本地预览。
 async function callTryonAI({ productId, roomBuffer, sofaBuffer, productImagePath, prompt, trace }) {
   const T = Array.isArray(trace) ? trace : [];
   const _log = (step, info) => T.push({ at: new Date().toISOString(), step, ...info });
   _log('input', { ok: true, roomBytes: roomBuffer ? roomBuffer.length : 0, sofaBytes: sofaBuffer ? sofaBuffer.length : 0 });
-  // 1) TWO_FISH / gpt-image-2（主路径，账号池已恢复）
+  // 1) TWO_FISH / gpt-image-2（兼容既有配置与本地 mock 测试覆盖 TWO_FISH_EDITS_URL）
   if (TWO_FISH_API_KEY) {
     const _t = Date.now();
     try {
@@ -892,6 +921,7 @@ async function callTryonAI({ productId, roomBuffer, sofaBuffer, productImagePath
         method: 'POST',
         headers: { 'x-api-key': TWO_FISH_API_KEY },
         body: form,
+        signal: AbortSignal.timeout(90000),
       });
       if (!resp.ok) {
         const text = await resp.text().catch(() => '');
@@ -903,7 +933,7 @@ async function callTryonAI({ productId, roomBuffer, sofaBuffer, productImagePath
       let buf;
       if (item.b64_json) buf = Buffer.from(item.b64_json, 'base64');
       else if (item.url) {
-        const imgResp = await fetch(item.url);
+        const imgResp = await fetch(item.url, { signal: AbortSignal.timeout(60000) });
         buf = Buffer.from(new Uint8Array(await imgResp.arrayBuffer()));
       }
       if (buf && buf.length > 0) {
@@ -918,7 +948,42 @@ async function callTryonAI({ productId, roomBuffer, sofaBuffer, productImagePath
   } else {
     _log('twofishai:edits', { ok: false, skipped: true, body: 'TWO_FISH_API_KEY 未设置' });
   }
-  // 2) 阶跃 step-image-edit-2 兜底（Pro 套餐 Step Plan 路径；官方 2026-10-10 停服，失效后自动滑向下一级）
+
+  // 2) 火山方舟图像编辑（国内合规：需同时配置 ARK_API_KEY 与 ARK_IMAGE_MODEL）
+  if (ARK_API_KEY && ARK_IMAGE_MODEL && roomBuffer) {
+    const _t = Date.now();
+    try {
+      const sofaBuf = sofaBuffer || await fetchProductImage(productId);
+      const buf = await callArkImageEdit({ roomBuffer, sofaBuffer: sofaBuf, prompt, productId });
+      if (buf && buf.length > 0) {
+        _log('ark-image', { ok: true, ms: Date.now() - _t, bytes: buf.length });
+        return { buffer: buf, demoType: 'ark-image', trace: T };
+      }
+      _log('ark-image', { ok: false, ms: Date.now() - _t, body: 'empty buffer' });
+    } catch (e) {
+      console.warn('[ai] ark image edit failed: ' + e.message);
+      _log('ark-image', { ok: false, ms: Date.now() - _t, body: e.message });
+    }
+  }
+
+  // 3) 阿里百炼图像编辑（国内合规：配置 DASHSCOPE_API_KEY 时启用）
+  if (DASHSCOPE_API_KEY && roomBuffer) {
+    const _t = Date.now();
+    try {
+      const sofaBuf = sofaBuffer || await fetchProductImage(productId);
+      const buf = await callBailianImageEdit({ roomBuffer, sofaBuffer: sofaBuf, prompt, productId });
+      if (buf && buf.length > 0) {
+        _log('bailian-image', { ok: true, ms: Date.now() - _t, bytes: buf.length });
+        return { buffer: buf, demoType: 'bailian-image', trace: T };
+      }
+      _log('bailian-image', { ok: false, ms: Date.now() - _t, body: 'empty buffer' });
+    } catch (e) {
+      console.warn('[ai] bailian image edit failed: ' + e.message);
+      _log('bailian-image', { ok: false, ms: Date.now() - _t, body: e.message });
+    }
+  }
+
+  // 4) 阶跃 step-image-edit-2 兜底（Step Plan 路径；若不可用自动进入诚实本地降级预览）
   if (STEP_API_KEY && roomBuffer && (sofaBuffer || productImagePath)) {
     const _t = Date.now();
     try {
@@ -935,35 +1000,14 @@ async function callTryonAI({ productId, roomBuffer, sofaBuffer, productImagePath
     }
   }
 
-  // 3) Pollinations 兜底（两鱼、阶跃都失败时启用）
-  if (roomBuffer) {
-    const _t = Date.now();
-    try {
-      const buf = await callPollinations({ productId, roomBuffer, prompt });
-      if (buf) {
-        _log('pollinations', { ok: true, ms: Date.now() - _t, bytes: buf.length });
-        // ⚠️ demoType 必须是 'pollinations'，不能写成 'ai-composition'。
-        // 这里曾写成 ai-composition，于是「拿客厅照+家具图一起编辑」的承诺被安在了一张
-        // 文生图结果上：状态记 success、前端说「摆好了」，而实测输出和顾客的房间对不上
-        // （16×16 平均像素差 ~88、输入 1448×1086 输出 768×768，比例都没保住）。
-        // 顾客拿它下 ¥3000 的单，被骗的是真金白银——所以宁可叫「示意图」。
-        return { buffer: buf, demoType: 'pollinations', trace: T };
-      }
-      _log('pollinations', { ok: false, ms: Date.now() - _t, body: 'empty buffer' });
-    } catch (e) {
-      console.warn('[ai] gpt-image-2 via Pollinations failed: ' + e.message);
-      _log('pollinations', { ok: false, ms: Date.now() - _t, body: e.message });
-    }
-  }
-
-  // 4) 该 productId 的历史合成图
+  // 5) 该 productId 的历史合成图（本地诚实降级预览，不外传任何用户图片）
   const cached = pickCachedCompositionForProduct(productId);
   if (cached) {
     _log('cached-composition', { ok: true, note: `productId=${productId} 命中历史合成图` });
     return { buffer: cached.buffer, demoType: 'cached-composition', trace: T };
   }
 
-  // 5) side-by-side 预览
+  // 6) side-by-side 本地对比预览
   const productImg = await fetchProductImage(productId);
   if (productImg && roomBuffer) {
     const _t = Date.now();
@@ -976,7 +1020,7 @@ async function callTryonAI({ productId, roomBuffer, sofaBuffer, productImagePath
       _log('side-by-side', { ok: false, ms: Date.now() - _t, body: e.message });
     }
   }
-  // 6) 仅商品图
+  // 7) 仅商品图
   if (productImg) {
     _log('product-image', { ok: true, note: '仅返回商品原图' });
     return { buffer: productImg, demoType: 'product-image', trace: T };
@@ -985,10 +1029,154 @@ async function callTryonAI({ productId, roomBuffer, sofaBuffer, productImagePath
   throw new Error('AI upstream failed and no fallback image available');
 }
 
+// 调火山方舟图像编辑/图生图（Seedream 4.0 / SeedEdit 等，图片以 Data URI 内联传输，绝不经第三方公开图床）
+async function callArkImageEdit({ roomBuffer, sofaBuffer, productBuffer, prompt, productId }) {
+  if (!ARK_API_KEY || !ARK_IMAGE_MODEL) {
+    throw new Error('未配置 ARK_API_KEY 或 ARK_IMAGE_MODEL');
+  }
+  const rawBuffers = [];
+  if (roomBuffer) rawBuffers.push(roomBuffer);
+  if (sofaBuffer) rawBuffers.push(sofaBuffer);
+  if (!rawBuffers.length && productBuffer) rawBuffers.push(productBuffer);
+  if (!rawBuffers.length) throw new Error('ark image edit 缺少输入图片');
+
+  const smallBuffers = await Promise.all(rawBuffers.map((b) => shrinkForAI(b)));
+  const finalPrompt = prompt || (productId ? buildTryonPrompt(productId) : '生成真实家庭家具摆放写实照片');
+
+  let resp;
+  if (/\/images\/edits\/?$/i.test(ARK_IMAGE_URL)) {
+    const form = new FormData();
+    form.append('model', ARK_IMAGE_MODEL);
+    form.append('prompt', finalPrompt);
+    form.append('size', '1024x1024');
+    form.append('response_format', 'b64_json');
+    if (smallBuffers.length === 1) {
+      form.append('image', new Blob([smallBuffers[0]], { type: 'image/jpeg' }), 'input.jpg');
+    } else {
+      smallBuffers.forEach((buf, idx) => {
+        form.append('image[]', new Blob([buf], { type: 'image/jpeg' }), `input-${idx + 1}.jpg`);
+      });
+    }
+    resp = await fetch(ARK_IMAGE_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ARK_API_KEY}` },
+      body: form,
+      signal: AbortSignal.timeout(90000),
+    });
+  } else {
+    const dataUrls = smallBuffers.map((b) => `data:image/jpeg;base64,${b.toString('base64')}`);
+    resp = await fetch(ARK_IMAGE_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ARK_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: ARK_IMAGE_MODEL,
+        prompt: finalPrompt,
+        image: dataUrls.length > 1 ? dataUrls : dataUrls[0],
+        size: '1024x1024',
+        response_format: 'b64_json',
+        watermark: false,
+      }),
+      signal: AbortSignal.timeout(90000),
+    });
+  }
+
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    throw new Error(`Ark image API ${resp.status}: ${text.slice(0, 200)}`);
+  }
+  const data = await resp.json();
+  const item = data?.data?.[0];
+  if (!item) throw new Error('Ark image API returned empty data');
+  let buf = null;
+  if (item.b64_json) {
+    buf = Buffer.from(item.b64_json, 'base64');
+  } else if (item.url) {
+    const imgResp = await fetch(item.url, { signal: AbortSignal.timeout(60000) });
+    if (!imgResp.ok) throw new Error(`Ark image download ${imgResp.status}`);
+    buf = Buffer.from(new Uint8Array(await imgResp.arrayBuffer()));
+  }
+  if (!buf || buf.length === 0) throw new Error('Ark image response unrecognized shape');
+  console.log(`[ark][image-edit] ok model=${ARK_IMAGE_MODEL} product=${productId || '?'} bytes=${buf.length}`);
+  return buf;
+}
+
+// 调阿里百炼 DashScope 多模态图像编辑（qwen-image-edit 等，内联 Data URI，无需任何公网匿名图床）
+async function callBailianImageEdit({ roomBuffer, sofaBuffer, productBuffer, prompt, productId }) {
+  if (!DASHSCOPE_API_KEY) {
+    throw new Error('未配置 DASHSCOPE_API_KEY');
+  }
+  const rawBuffers = [];
+  if (roomBuffer) rawBuffers.push(roomBuffer);
+  if (sofaBuffer) rawBuffers.push(sofaBuffer);
+  if (!rawBuffers.length && productBuffer) rawBuffers.push(productBuffer);
+  if (!rawBuffers.length) throw new Error('bailian image edit 缺少输入图片');
+
+  const smallBuffers = await Promise.all(rawBuffers.map((b) => shrinkForAI(b)));
+  const finalPrompt = prompt || (productId ? buildTryonPrompt(productId) : '生成真实家庭家具摆放写实照片');
+
+  const content = smallBuffers.map((b) => ({
+    image: `data:image/jpeg;base64,${b.toString('base64')}`,
+  }));
+  content.push({ text: finalPrompt });
+
+  const resp = await fetch(DASHSCOPE_IMAGE_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${DASHSCOPE_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: DASHSCOPE_IMAGE_MODEL,
+      input: {
+        messages: [{ role: 'user', content }],
+      },
+      parameters: {
+        watermark: false,
+        negative_prompt: '',
+      },
+    }),
+    signal: AbortSignal.timeout(90000),
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    throw new Error(`Bailian image API ${resp.status}: ${text.slice(0, 200)}`);
+  }
+  const data = await resp.json();
+  const msgContent = data?.output?.choices?.[0]?.message?.content;
+  const imgEntry = Array.isArray(msgContent) ? msgContent.find((c) => c && c.image) : null;
+  const imgRef =
+    imgEntry?.image ||
+    data?.output?.results?.[0]?.url ||
+    data?.data?.[0]?.b64_json ||
+    data?.data?.[0]?.url ||
+    '';
+  if (!imgRef) {
+    throw new Error(`Bailian image API returned empty image: ${data?.message || data?.code || 'unknown'}`);
+  }
+
+  let buf = null;
+  if (imgRef.startsWith('data:')) {
+    const commaIdx = imgRef.indexOf(',');
+    if (commaIdx !== -1) buf = Buffer.from(imgRef.slice(commaIdx + 1), 'base64');
+  } else if (/^https?:\/\//i.test(imgRef)) {
+    const imgResp = await fetch(imgRef, { signal: AbortSignal.timeout(60000) });
+    if (!imgResp.ok) throw new Error(`Bailian image download ${imgResp.status}`);
+    buf = Buffer.from(new Uint8Array(await imgResp.arrayBuffer()));
+  } else {
+    buf = Buffer.from(imgRef, 'base64');
+  }
+  if (!buf || buf.length === 0) throw new Error('Bailian image response unrecognized shape');
+  console.log(`[bailian][image-edit] ok model=${DASHSCOPE_IMAGE_MODEL} product=${productId || '?'} bytes=${buf.length}`);
+  return buf;
+}
+
 // 调阶跃 step-image-edit-2 当合成兜底（Step Plan 路径，Pro 套餐内）
 // 阶跃 edits 只收单张输入图：先用 sharp 把沙发按比例预贴到客厅中下部，
 // 再让模型「真实融合」——输出与输入同尺寸，正好得到一张客厅合成图。
-// 官方公告 2026-10-10 停服；停服后本函数必然抛错，链路自动滑向 Pollinations。
 async function callStepImageEdit({ roomBuffer, sofaBuffer, prompt, productId }) {
   const product = findProduct(productId);
   const { default: sharp } = await import('sharp');
@@ -1047,39 +1235,6 @@ async function callStepImageEdit({ roomBuffer, sofaBuffer, prompt, productId }) 
   return buf;
 }
 
-// 调 Pollinations.ai 当 gpt-image-2 后端（两鱼 503 时实际生成图的地方）
-// 上传客户客厅图到 tmpfiles.org（1 小时自动过期），用 image= 喂给 Pollinations
-async function callPollinations({ productId, roomBuffer, prompt }) {
-  const product = findProduct(productId);
-  if (!product) return null;
-
-  // 1) 压缩客厅图后上传 tmpfiles.org
-  const { default: sharp } = await import('sharp');
-  const roomJpeg = await sharp(roomBuffer).resize({ width: 1024, withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
-  const fd = new FormData();
-  fd.append('file', new Blob([roomJpeg], { type: 'image/jpeg' }), 'room.jpg');
-  const uploadResp = await fetch('https://tmpfiles.org/api/v1/upload', { method: 'POST', body: fd });
-  if (!uploadResp.ok) throw new Error(`tmpfiles upload ${uploadResp.status}`);
-  const uploadData = await uploadResp.json();
-  const roomUrl = uploadData?.data?.url;
-  if (!roomUrl) throw new Error('tmpfiles returned no url');
-
-  // 2) 拼 prompt：保留房间 + 替换沙发 + 商品特点
-  const descBits = [product.name, product.subtitle, product.description, product.color].filter(Boolean);
-  const desc = descBits.join('，');
-  const finalPrompt = prompt
-    ? `keep the room, walls, floor, lighting, camera angle unchanged. Replace the existing sofa with this product: ${desc}. ${prompt}`
-    : `keep the room, walls, floor, lighting, camera angle unchanged. Replace the existing sofa with this product: ${desc}. Realistic photograph, no AI artifacts.`;
-
-  // 3) 调 Pollinations，model 名写 gpt-image-2（实际跑 Flux 引擎，但接口语义一致）
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(finalPrompt)}?width=1024&height=1024&model=gpt-image-2&image=${encodeURIComponent(roomUrl)}&nologo=true&seed=42&enhance=true`;
-  const genResp = await fetch(url, { signal: AbortSignal.timeout(120000) });
-  if (!genResp.ok) throw new Error(`pollinations ${genResp.status}`);
-  const arr = new Uint8Array(await genResp.arrayBuffer());
-  if (arr.length < 1000) throw new Error('pollinations returned too-small image');
-  return Buffer.from(arr);
-}
-
 function buildTryonPrompt(productId) {
   // 动态 prompt：基于商品自身属性（名称/副标题/描述/颜色/材质/亮点）拼成，
   // 显式要求 AI「替换」原沙发而不是叠加新沙发，避免出现"两张沙发"
@@ -1112,7 +1267,8 @@ function buildTryonPrompt(productId) {
 // ---------- v2：AI 商品场景图（单图输入，营销素材链路） ----------
 // 与试摆链路的区别：
 //   - 只传 1 张商品主图（不是 room+sofa 双图），让模型生成「商品所处的真实家庭场景」
-//   - 只有两级：twofishai 成功 → 返回；失败 → Pollinations；都失败 → throw（决策 3：绝不兜底 demo 图）
+//   - 仅走合规上游：twofishai → 火山方舟（配置 ARK_IMAGE_MODEL 时）→ 阿里百炼（配置 DASHSCOPE_API_KEY 时）；
+//     都失败直接 throw（决策 3：绝不兜底 demo 图，绝不外传到第三方公开图床）
 
 function buildScenePrompt(product, style, scene) {
   const sceneName = scene || style?.scene || '客厅';
@@ -1136,48 +1292,12 @@ function buildScenePrompt(product, style, scene) {
   return lines.join('\n');
 }
 
-// Pollinations 场景图兜底：上传商品图到 tmpfiles.org，要求「保留商品不变、生成它所处的场景」
-async function callScenePollinations({ product, productBuffer, scene }) {
-  const { default: sharp } = await import('sharp');
-  const imgJpeg = await sharp(productBuffer)
-    .resize({ width: 1024, withoutEnlargement: true })
-    .jpeg({ quality: 85 })
-    .toBuffer();
-
-  const fd = new FormData();
-  fd.append('file', new Blob([imgJpeg], { type: 'image/jpeg' }), 'product.jpg');
-  const uploadResp = await fetch('https://tmpfiles.org/api/v1/upload', {
-    method: 'POST',
-    body: fd,
-    signal: AbortSignal.timeout(60000),
-  });
-  if (!uploadResp.ok) throw new Error(`tmpfiles upload ${uploadResp.status}`);
-  const uploadData = await uploadResp.json();
-  let productUrl = uploadData?.data?.url;
-  if (!productUrl) throw new Error('tmpfiles returned no url');
-  // API 给的是预览页地址，换直链
-  productUrl = productUrl.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
-
-  const descBits = [product?.name, product?.subtitle].filter(Boolean);
-  const desc = descBits.length ? `the furniture product (${descBits.join(', ')})` : 'the furniture product';
-  const roomEn = scene === '卧室' ? 'a cozy bedroom' : scene === '餐厅' ? 'a dining room' : 'a living room';
-  const enPrompt = `Keep ${desc} from the input image exactly unchanged: same appearance, silhouette, material, color and pattern. Place it in a real Chinese home, ${roomEn} interior around it, natural perspective, realistic shadows matching the lighting. Photorealistic photograph, no brand logo, no watermark, no text, no AI artifacts.`;
-
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(enPrompt)}?width=1024&height=1024&model=gpt-image-2&image=${encodeURIComponent(productUrl)}&nologo=true&seed=42&enhance=true`;
-  const genResp = await fetch(url, { signal: AbortSignal.timeout(120000) });
-  if (!genResp.ok) throw new Error(`pollinations ${genResp.status}`);
-  const arr = new Uint8Array(await genResp.arrayBuffer());
-  // 注意：不在此处加最小尺寸拦截（QA mock 返回 1x1 PNG，必须能过）
-  if (arr.length < 1000) throw new Error('pollinations returned too-small image');
-  return Buffer.from(arr);
-}
-
-// 场景图两级链路：twofishai edits（单图）→ Pollinations；都失败 throw
+// 场景图合规链路：twofishai edits（单图）→ 火山方舟 → 阿里百炼；都失败 throw
 async function callSceneImageAI({ product, productBuffer, style }) {
   const scene = sceneRoomForProduct(product, style);
   const prompt = buildScenePrompt(product, style, scene);
 
-  // 1) twofishai / gpt-image-2（主路径，90s 超时防后台请求吊死）
+  // 1) twofishai / gpt-image-2（主路径，90s 超时防后台请求吊死；兼容测试覆盖 TWO_FISH_EDITS_URL）
   if (TWO_FISH_API_KEY) {
     try {
       const form = new FormData();
@@ -1213,21 +1333,32 @@ async function callSceneImageAI({ product, productBuffer, style }) {
     }
   }
 
-  // POLLINATIONS_OFF=1：测试开关，跳过兜底直接 throw（只影响显式设置的环境）
-  if (process.env.POLLINATIONS_OFF === '1') {
-    throw new Error('场景图上游失败（POLLINATIONS_OFF=1，已跳过 Pollinations 兜底）');
+  // POLLINATIONS_OFF=1 / IMAGE_FALLBACK_OFF=1：测试开关，跳过备选上游直接 throw
+  if (process.env.POLLINATIONS_OFF === '1' || process.env.IMAGE_FALLBACK_OFF === '1') {
+    throw new Error('场景图上游失败（测试开关已跳过备选图像上游）');
   }
 
-  // 2) Pollinations 图生图兜底
-  try {
-    const buf = await callScenePollinations({ product, productBuffer, scene });
-    // 同 callTryonAI：Pollinations 是弱 img2img，不能挂 ai-composition 的名
-    if (buf) return { buffer: buf, demoType: 'pollinations' };
-  } catch (e) {
-    console.warn('[scene] Pollinations failed: ' + e.message);
+  // 2) 火山方舟图像编辑（国内合规）
+  if (ARK_API_KEY && ARK_IMAGE_MODEL) {
+    try {
+      const buf = await callArkImageEdit({ productBuffer, prompt, productId: product?.id });
+      if (buf && buf.length > 0) return { buffer: buf, demoType: 'ark-image' };
+    } catch (e) {
+      console.warn('[scene] ark image failed: ' + e.message);
+    }
   }
 
-  throw new Error('场景图上游全部失败（twofishai / Pollinations 均不可用）');
+  // 3) 阿里百炼图像编辑（国内合规）
+  if (DASHSCOPE_API_KEY) {
+    try {
+      const buf = await callBailianImageEdit({ productBuffer, prompt, productId: product?.id });
+      if (buf && buf.length > 0) return { buffer: buf, demoType: 'bailian-image' };
+    } catch (e) {
+      console.warn('[scene] bailian image failed: ' + e.message);
+    }
+  }
+
+  throw new Error('场景图上游全部失败（twofishai / 方舟 / 百炼均不可用）');
 }
 
 // ---------- App ----------
@@ -1827,13 +1958,28 @@ app.get('/api/admin/products/:id', requireAdmin, (req, res) => {
   }
 });
 
-// PATCH /api/admin/products/:id — 改任意字段（id 不可改）
+// PATCH /api/admin/products/:id — 改任意字段（id 不可改；卖点 sellingPoints 与前台 highlights 自动双向同步）
 app.patch('/api/admin/products/:id', requireAdmin, (req, res) => {
   try {
     const products = getProducts();
     const idx = products.findIndex(p => p.id === req.params.id);
     if (idx === -1) return fail(res, 404, '商品不存在');
     const { id: _ignored, ...patch } = req.body || {};
+    const hasSellingPoints = Object.prototype.hasOwnProperty.call(patch, 'sellingPoints');
+    const hasHighlights = Object.prototype.hasOwnProperty.call(patch, 'highlights');
+    const cleanList = (v) =>
+      Array.isArray(v)
+        ? v.map((s) => String(s || '').trim()).filter(Boolean)
+        : (typeof v === 'string' && v.trim() ? [v.trim()] : []);
+    if (hasSellingPoints && !hasHighlights) {
+      const normalized = cleanList(patch.sellingPoints);
+      patch.sellingPoints = normalized;
+      patch.highlights = normalized.slice();
+    } else if (hasHighlights && !hasSellingPoints) {
+      const normalized = cleanList(patch.highlights);
+      patch.highlights = normalized;
+      patch.sellingPoints = normalized.slice();
+    }
     products[idx] = { ...products[idx], ...patch, id: products[idx].id };
     const store = loadStore();
     if (Array.isArray(store)) {
@@ -2379,6 +2525,37 @@ function checkApptQueryLimit(ip) {
   return true;
 }
 
+// 预约微信推送（同 pushOrderToWechat 风格：无 SERVERCHAN_SENDKEY 或 ORDER_PUSH=0 时静默跳过，绝不抛错/不阻塞）
+function pushAppointmentToWechat(appointment, opts = {}) {
+  const { sendKey, apiBase = SERVERCHAN_API_BASE, enabled = true } = opts;
+  if (!sendKey || enabled === false) return Promise.resolve({ ok: false, skipped: true });
+  return (async () => {
+    try {
+      const title = `新到店预约 ${appointment.id}`;
+      const lines = [
+        `**客户**：${appointment.name}　**电话**：${appointment.phone}`,
+        `**到店时间**：${appointment.date} ${appointment.slot}`,
+        `**意向商品**：${Array.isArray(appointment.productNames) && appointment.productNames.length ? appointment.productNames.join('、') : '暂未指定（到店挑款）'}`,
+        appointment.note ? `**备注**：${appointment.note}` : null,
+        `**提交时间**：${appointment.createdAt}`,
+      ].filter(Boolean);
+      const resp = await fetch(`${apiBase}/${encodeURIComponent(sendKey)}.send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ title, desp: lines.join('\n\n') }).toString(),
+        signal: AbortSignal.timeout(10000),
+      });
+      const j = await resp.json().catch(() => null);
+      if (!resp.ok || !j || j.code !== 0) {
+        return { ok: false, status: resp.status, message: j && j.message };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  })();
+}
+
 // POST /api/appointments — body: { name, phone, date(YYYY-MM-DD), slot, productIds?: [], note? }
 app.post('/api/appointments', (req, res) => {
   const name = (req.body?.name || '').trim();
@@ -2427,6 +2604,12 @@ app.post('/api/appointments', (req, res) => {
     container.appointments.unshift(appointment);
     saveAppointmentsContainer(container);
     console.log(`[axing] appointment ${appointment.id} ${name} ${phone} ${date} ${slot} products=${productIds.join(',') || '-'}`);
+    // 异步推送店主微信（fire-and-forget，无 sendKey 静默跳过，绝不阻塞响应）
+    pushAppointmentToWechat(appointment, {
+      sendKey: SERVERCHAN_SENDKEY,
+      apiBase: SERVERCHAN_API_BASE,
+      enabled: ORDER_PUSH_ENABLED,
+    }).catch(() => {});
     return ok(res, { ok: true, appointment });
   } catch (err) {
     console.error('[axing][appointments]', err);
@@ -2764,6 +2947,36 @@ app.get('/api/users/:id/uploads', (req, res) => {
 
 // ---------- API: 上传（multipart） ----------
 
+// 中英文品类映射表（中文标准归一化，英文 key 原样透传）
+const PRODUCT_CATEGORY_MAP = {
+  '沙发': 'sofa',
+  '床': 'bed',
+  '卧室': 'bed',
+  '卧室 · 床': 'bed',
+  '柜子': 'cabinet',
+  '柜类': 'cabinet',
+  '餐桌': 'table',
+  '桌几': 'table',
+  '椅子': 'chair',
+  '其他': 'other',
+};
+const PRODUCT_CATEGORY_LABEL = {
+  sofa: '沙发',
+  bed: '床',
+  cabinet: '柜子',
+  table: '餐桌',
+  chair: '椅子',
+  other: '其他',
+};
+function normalizeProductCategory(raw) {
+  const val = String(raw || '').trim();
+  if (!val) return 'other';
+  if (PRODUCT_CATEGORY_MAP[val]) return PRODUCT_CATEGORY_MAP[val];
+  const lower = val.toLowerCase();
+  if (/^[a-z0-9_-]{1,32}$/.test(lower)) return lower;
+  return 'other';
+}
+
 // POST /api/upload/product-image — 字段：file, name, price, size, category
 // 安全：后台上架商品用（src/admin/product.html），必须 admin 会话；顺带校验文件类型/大小
 app.post('/api/upload/product-image', requireAdmin, async (req, res) => {
@@ -2778,7 +2991,9 @@ app.post('/api/upload/product-image', requireAdmin, async (req, res) => {
     const name = (getMultipartField(parts, 'name') || '').trim();
     const price = (getMultipartField(parts, 'price') || '').trim() || '¥Xxxx 起';
     const size = (getMultipartField(parts, 'size') || '').trim();
-    const category = (getMultipartField(parts, 'category') || '').trim() || '其他';
+    const rawCategory = (getMultipartField(parts, 'category') || '').trim();
+    const category = normalizeProductCategory(rawCategory);
+    const categoryLabel = PRODUCT_CATEGORY_LABEL[category] || rawCategory || '其他';
     if (!name) return fail(res, 400, '商品名必填');
 
     const saved = await saveUpload(file, 'products');
@@ -2788,7 +3003,8 @@ app.post('/api/upload/product-image', requireAdmin, async (req, res) => {
     const product = {
       id,
       name,
-      subtitle: category,
+      category,
+      subtitle: categoryLabel,
       price,
       size: size || '未知',
       stock: '现货',
@@ -2796,8 +3012,9 @@ app.post('/api/upload/product-image', requireAdmin, async (req, res) => {
       emoji: '📦',
       color: '#5a4030',
       description: name,
-      highlights: [category, '上传时间：' + new Date().toLocaleString('zh-CN')],
+      highlights: [categoryLabel, '上传时间：' + new Date().toLocaleString('zh-CN')],
       image: saved.url,
+      status: '在售',
     };
     products.push(product);
     if (Array.isArray(store)) {
@@ -2816,14 +3033,7 @@ app.post('/api/upload/product-image', requireAdmin, async (req, res) => {
 // POST /api/admin/upload-and-identify
 // 单图上传 → 视觉模型自动命名+分类+价格 → 写入 products.json
 // 字段：file, hint?（可选名称提示）
-// 视觉模型优先阶跃 Step Plan（STEP_API_KEY），兜底火山方舟（ARK_API_KEY），均从环境变量读
-const ARK_API_KEY = process.env.ARK_API_KEY;
-const ARK_VISION_URL = 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
-const ARK_VISION_MODEL = 'doubao-seed-2-1-pro-260628';
-
-const STEP_API_KEY = process.env.STEP_API_KEY;
-const STEP_BASE_URL = process.env.STEP_BASE_URL || 'https://api.stepfun.com/step_plan/v1';
-const STEP_VISION_MODEL = process.env.STEP_VISION_MODEL || 'step-3.7-flash';
+// 视觉模型优先阶跃 Step Plan（STEP_API_KEY），兜底火山方舟（ARK_API_KEY），均已在文件顶部从环境变量读
 
 /** 视觉识别所用 provider：阶跃优先，方舟兜底；都未配置返回 null */
 function visionProvider() {
@@ -3189,12 +3399,6 @@ app.post('/api/tryon/ai-anon', multer({ storage: multer.memoryStorage(), limits:
     }
     // 兜底出了图也要把「为什么没走成」提到 aiError，否则前端和生成记录都只说「AI 暂不可用」
     aiError = deriveUpstreamError(genTrace, demoType, aiError);
-    // 兜底出了图也要把「为什么没走成」提到 aiError，否则前端和生成记录都只说「AI 暂不可用」
-    aiError = deriveUpstreamError(genTrace, demoType, aiError);
-    // 兜底出了图也要把「为什么没走成」提到 aiError，否则前端和生成记录都只说「AI 暂不可用」
-    aiError = deriveUpstreamError(genTrace, demoType, aiError);
-    // 兜底出了图也要把「为什么没走成」提到 aiError，否则前端和生成记录都只说「AI 暂不可用」
-    aiError = deriveUpstreamError(genTrace, demoType, aiError);
 
     let compositionUrl = null;
     if (aiBuffer && aiBuffer.length > 0) {
@@ -3230,8 +3434,7 @@ app.post('/api/tryon/ai-anon', multer({ storage: multer.memoryStorage(), limits:
       preset: presetHit,
       remaining: Math.max(0, ANON_TRYON_LIMIT - (anonTryonHits.get(ip) || []).filter(t => t >= Date.now() - ANON_TRYON_WINDOW_MS).length),
       message: compositionUrl
-        ? (demoType === 'ai-composition' ? '匿名试摆成功（真合成）' :
-           demoType === 'pollinations' ? '示意图（主合成服务未接通）' :
+        ? (TRUE_COMPOSITION_TYPES.has(demoType) ? '匿名试摆成功（真合成）' :
            'AI 暂不可用，已展示预览')
         : '合成失败',
       // 一句话说清「这次算成没成、为什么」。前端别再自己拼话术。
@@ -3276,6 +3479,7 @@ app.post('/api/tryon/ai', requireUser, async (req, res) => {
     } catch (err) {
       aiError = err.message;
     }
+    aiError = deriveUpstreamError(genTrace, demoType, aiError);
 
     if (aiBuffer && aiBuffer.length > 0) {
       const filename = `composition-${Date.now()}.jpg`;
@@ -3311,8 +3515,7 @@ app.post('/api/tryon/ai', requireUser, async (req, res) => {
       aiError,
       demoType,
       message: compositionUrl
-        ? (demoType === 'ai-composition' ? 'AI 试摆成功（真合成）' :
-           demoType === 'pollinations' ? '示意图（主合成服务未接通）' :
+        ? (TRUE_COMPOSITION_TYPES.has(demoType) ? 'AI 试摆成功（真合成）' :
            'AI 暂不可用，已展示商品预览')
         : 'AI 试摆失败，已保存顾客原图，请在后台手动处理',
       resultInfo: describeGenResult(demoType, aiError),
@@ -3367,6 +3570,7 @@ app.post('/api/tryon/ai-custom', requireUser, multer({ storage: multer.memorySto
     } catch (err) {
       aiError = err.message;
     }
+    aiError = deriveUpstreamError(genTrace, demoType, aiError);
 
     let compositionUrl = null;
     if (aiBuffer && aiBuffer.length > 0) {
@@ -3399,8 +3603,7 @@ app.post('/api/tryon/ai-custom', requireUser, multer({ storage: multer.memorySto
       customPrompt,
       preset: presetHit,
       message: compositionUrl
-        ? (demoType === 'ai-composition' ? '自定义 prompt 合成成功（真合成）' :
-           demoType === 'pollinations' ? '示意图（主合成服务未接通）' :
+        ? (TRUE_COMPOSITION_TYPES.has(demoType) ? '自定义 prompt 合成成功（真合成）' :
            'AI 暂不可用，已展示商品预览')
         : '合成失败',
       resultInfo: describeGenResult(demoType, aiError),
@@ -3846,6 +4049,7 @@ app.post('/api/tryon/ai-history', requireUser, async (req, res) => {
     } catch (err) {
       aiError = err.message;
     }
+    aiError = deriveUpstreamError(genTrace, demoType, aiError);
 
     let compositionUrl = null;
     if (aiBuffer && aiBuffer.length > 0) {
@@ -3886,13 +4090,12 @@ app.post('/api/tryon/ai-history', requireUser, async (req, res) => {
       ok: true,
       product,
       compositionUrl,
-      compositionBase64: aiBuffer ? `data:image/jpeg;base64;${aiBuffer.toString('base64')}` : null,
+      compositionBase64: aiBuffer ? `data:image/jpeg;base64,${aiBuffer.toString('base64')}` : null,
       aiError,
       demoType,
       preset: presetHit,
       message: compositionUrl
-        ? (demoType === 'ai-composition' ? 'AI 试摆成功（历史图，真合成）' :
-           demoType === 'pollinations' ? '示意图（主合成服务未接通）' :
+        ? (TRUE_COMPOSITION_TYPES.has(demoType) ? 'AI 试摆成功（历史图，真合成）' :
            'AI 暂不可用，已展示商品预览')
         : '合成失败',
       resultInfo: describeGenResult(demoType, aiError),
@@ -4445,6 +4648,18 @@ function handleVoiceRealtimeUpgrade(req, socket, head) {
   });
 }
 
+
+// 动态挂载多租户平台入口（若 src/platform/index.js 尚未创建则静默跳过，零报错）
+try {
+  const platformMod = await import('./platform/index.js');
+  if (typeof platformMod.mountPlatform === 'function') {
+    await platformMod.mountPlatform(app, { ROOT, DATA_DIR, UPLOADS_DIR, PUBLIC_DIR, IMAGES_DIR });
+  }
+} catch (err) {
+  if (err?.code !== 'ERR_MODULE_NOT_FOUND') {
+    console.warn('[platform] mount failed:', err.message);
+  }
+}
 
 // 404 fallback for API
 app.use('/api', (req, res) => {

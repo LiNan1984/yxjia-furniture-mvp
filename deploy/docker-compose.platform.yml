@@ -1,0 +1,351 @@
+# ==============================================================================
+# 家具 AI 导购多租户平台 — 生产级 Docker Compose 编排
+# 架构：Nginx(边缘网关) + Node 22 API + 异步 AI Worker + PostgreSQL 16(pgvector) + Redis 7 + MinIO(公开/私有双桶)
+#
+# 启动示例：
+#   cp .env.platform.example deploy/.env.platform  # 按需填写密钥与密码（切勿提交至 Git）
+#   docker compose --env-file deploy/.env.platform -f deploy/docker-compose.platform.yml up -d --build
+# ==============================================================================
+
+name: furniture-ai-platform
+
+x-app-common-env: &app-common-env
+  NODE_ENV: production
+  TZ: Asia/Shanghai
+  TRUST_PROXY: "1"
+  DB_BACKEND: ${DB_BACKEND:-postgres}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-fai_app}:${POSTGRES_PASSWORD:-CHANGE_ME_STRONG_PG_PASSWORD}@postgres:5432/${POSTGRES_DB:-furniture_ai}
+  REDIS_URL: redis://:${REDIS_PASSWORD:-CHANGE_ME_STRONG_REDIS_PASSWORD}@redis:6379/0
+  # 双桶隔离对象存储（公开桶放商品与 IP 资产；私有桶放顾客客厅照与试摆图，90 天自动过期）
+  MINIO_ENDPOINT: minio
+  MINIO_PORT: "9000"
+  MINIO_USE_SSL: "0"
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-fai_minio_admin}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-CHANGE_ME_STRONG_MINIO_PASSWORD}
+  MINIO_BUCKET: ${MINIO_BUCKET:-yxjia-uploads}
+  MINIO_PUBLIC_BUCKET: ${MINIO_PUBLIC_BUCKET:-fai-public}
+  MINIO_PRIVATE_BUCKET: ${MINIO_PRIVATE_BUCKET:-fai-private}
+  MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-https://furniture-ai.example.com/public-media}
+  # 严格禁止境外匿名图床
+  POLLINATIONS_OFF: "1"
+  # 租户域名与合规水印（GB 45438-2025）
+  PLATFORM_ROOT_DOMAIN: ${PLATFORM_ROOT_DOMAIN:-furniture-ai.example.com}
+  AIGC_WATERMARK_ENABLED: ${AIGC_WATERMARK_ENABLED:-1}
+  AIGC_WATERMARK_TEXT: ${AIGC_WATERMARK_TEXT:-AI 生成效果图 · 仅供参考}
+  # 模型与三方密钥（均由外部部署环境变量注入，严禁在编排文件硬编码真实值）
+  ARK_API_KEY: ${ARK_API_KEY:-}
+  ARK_SEEDREAM_MODEL: ${ARK_SEEDREAM_MODEL:-doubao-seedream-4-0-250828}
+  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+  DASHSCOPE_EDIT_MODEL: ${DASHSCOPE_EDIT_MODEL:-qwen-image-edit-plus}
+  STEP_API_KEY: ${STEP_API_KEY:-}
+  STEP_RT_MODEL: ${STEP_RT_MODEL:-stepaudio-3-realtime-preview}
+  TWO_FISH_API_KEY: ${TWO_FISH_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  # 微信生态与消息推送
+  WECHAT_APP_ID: ${WECHAT_APP_ID:-}
+  WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
+  WECHAT_TRYON_TEMPLATE_ID: ${WECHAT_TRYON_TEMPLATE_ID:-}
+  SERVERCHAN_SENDKEY: ${SERVERCHAN_SENDKEY:-}
+  # 鉴权与短信
+  SESSION_SECRET: ${SESSION_SECRET:-CHANGE_ME_RANDOM_64_HEX_SESSION_SECRET}
+  ADMIN_USER: ${ADMIN_USER:-admin}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-CHANGE_ME_STRONG_ADMIN_PASSWORD}
+  SMS_PROVIDER: ${SMS_PROVIDER:-aliyun}
+  SMS_ACCESS_KEY_ID: ${SMS_ACCESS_KEY_ID:-}
+  SMS_ACCESS_KEY_SECRET: ${SMS_ACCESS_KEY_SECRET:-}
+  SMS_SIGN_NAME: ${SMS_SIGN_NAME:-}
+  SMS_TEMPLATE_CODE: ${SMS_TEMPLATE_CODE:-}
+
+x-security-defaults: &security-defaults
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. PostgreSQL 16 + pgvector + RLS 多租户主库
+  # ----------------------------------------------------------------------------
+  postgres:
+    <<: *security-defaults
+    image: pgvector/pgvector:pg16
+    container_name: fai-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-furniture_ai}
+      POSTGRES_USER: ${POSTGRES_USER:-fai_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_STRONG_PG_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: Asia/Shanghai
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - max_connections=200
+      - -c
+      - log_min_duration_statement=500
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ../src/platform/db/schema.postgres.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    networks:
+      - platform_internal
+
+  # ----------------------------------------------------------------------------
+  # 2. Redis 7 — 持久化队列 / 限流 / 租户配置缓存 / SSE 进度广播
+  # ----------------------------------------------------------------------------
+  redis:
+    <<: *security-defaults
+    image: redis:7-alpine
+    container_name: fai-redis
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-CHANGE_ME_STRONG_REDIS_PASSWORD}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - "60 1000"
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${REDIS_PASSWORD:-CHANGE_ME_STRONG_REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    networks:
+      - platform_internal
+
+  # ----------------------------------------------------------------------------
+  # 3. MinIO 对象存储 — 公开桶(商品/IP) + 私有桶(客厅照/试摆结果 90 天自动过期)
+  # ----------------------------------------------------------------------------
+  minio:
+    <<: *security-defaults
+    image: minio/minio:latest
+    container_name: fai-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-fai_minio_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-CHANGE_ME_STRONG_MINIO_PASSWORD}
+      MINIO_BROWSER_REDIRECT_URL: ${MINIO_CONSOLE_PUBLIC_URL:-http://127.0.0.1:9001}
+    command: server /data --console-address ":9001"
+    # 生产默认仅内网可见；如需运维访问控制台，可取消下行 localhost 绑定注释
+    # ports:
+    #   - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9000/minio/health/live >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    networks:
+      - platform_internal
+
+  # 一次性桶策略与生命周期初始化任务（幂等执行）
+  minio-init:
+    image: minio/mc:latest
+    container_name: fai-minio-init
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-fai_minio_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-CHANGE_ME_STRONG_MINIO_PASSWORD}
+      MINIO_PUBLIC_BUCKET: ${MINIO_PUBLIC_BUCKET:-fai-public}
+      MINIO_PRIVATE_BUCKET: ${MINIO_PRIVATE_BUCKET:-fai-private}
+      MINIO_BUCKET: ${MINIO_BUCKET:-yxjia-uploads}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
+        mc mb --ignore-existing "local/$${MINIO_PUBLIC_BUCKET}"
+        mc mb --ignore-existing "local/$${MINIO_PRIVATE_BUCKET}"
+        mc mb --ignore-existing "local/$${MINIO_BUCKET}"
+        # 公开桶仅允许匿名只读下载（商品图、IP 立绘、样板间图）
+        mc anonymous set download "local/$${MINIO_PUBLIC_BUCKET}"
+        mc anonymous set download "local/$${MINIO_BUCKET}"
+        # 私有桶严格禁止匿名访问，并配置 90 天自动过期（顾客客厅照/试摆结果）
+        mc anonymous set none "local/$${MINIO_PRIVATE_BUCKET}"
+        mc ilm rule ls "local/$${MINIO_PRIVATE_BUCKET}" | grep -q "90d" || \
+          mc ilm rule add --expire-days 90 "local/$${MINIO_PRIVATE_BUCKET}"
+        echo "[minio-init] 双桶隔离策略与 90 天生命周期初始化完成"
+    networks:
+      - platform_internal
+
+  # ----------------------------------------------------------------------------
+  # 4. Node 22 主 API 服务（非 root 运行 + 最小权限）
+  # ----------------------------------------------------------------------------
+  api:
+    <<: *security-defaults
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: furniture-ai-platform:latest
+    container_name: fai-api
+    user: "1000:1000"
+    init: true
+    cap_drop:
+      - ALL
+    environment:
+      <<: *app-common-env
+      PORT: "3000"
+      PROCESS_ROLE: api
+      WORKER_EMBEDDED: ${WORKER_EMBEDDED:-0}
+      TMPDIR: /tmp
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    volumes:
+      - app_data:/app/data
+      - app_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/api/health')
+            .then((r) => r.ok ? process.exit(0) : fetch('http://127.0.0.1:3000/api/feature-flags').then((r2) => process.exit(r2.ok ? 0 : 1)))
+            .catch(() => process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - platform_internal
+      - platform_edge
+
+  # ----------------------------------------------------------------------------
+  # 5. 独立异步 AI Worker（消费试摆合成 / 品牌 IP 工厂 / 商品清洗入库队列）
+  # ----------------------------------------------------------------------------
+  worker:
+    <<: *security-defaults
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: furniture-ai-platform:latest
+    container_name: fai-worker
+    user: "1000:1000"
+    init: true
+    cap_drop:
+      - ALL
+    command:
+      - sh
+      - -c
+      - |
+        if [ -f "$${WORKER_ENTRY:-src/platform/worker.js}" ]; then
+          exec node "$${WORKER_ENTRY:-src/platform/worker.js}"
+        elif [ -f "src/platform/jobs/worker.js" ]; then
+          exec node src/platform/jobs/worker.js
+        else
+          exec node src/server.js
+        fi
+    environment:
+      <<: *app-common-env
+      PORT: "3001"
+      PROCESS_ROLE: worker
+      WORKER_MODE: "1"
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      WORKER_QUEUES: ${WORKER_QUEUES:-tryon,avatar,ingest}
+      WORKER_ENTRY: ${WORKER_ENTRY:-src/platform/worker.js}
+      TMPDIR: /tmp
+    tmpfs:
+      - /tmp:mode=1777,size=512m
+    volumes:
+      - app_data:/app/data
+      - app_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          import('node:net').then(({ createConnection }) => {
+            const s = createConnection({ host: 'redis', port: 6379 }, () => { s.end(); process.exit(0); });
+            s.on('error', () => process.exit(1));
+            setTimeout(() => process.exit(1), 3000);
+          })
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - platform_internal
+
+  # ----------------------------------------------------------------------------
+  # 6. Nginx 多租户边缘反向代理（路径路由 + 泛子域名 + SSE + WS + 边缘防刷限流）
+  # ----------------------------------------------------------------------------
+  nginx:
+    <<: *security-defaults
+    image: nginx:1.27-alpine
+    container_name: fai-nginx
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx-multi-tenant.conf:/etc/nginx/nginx.conf:ro
+      # 如需启用 HTTPS，将证书目录挂载至 ./certs:/etc/nginx/certs:ro 并取消 nginx 配置中 443 server 注释
+      # - ./certs:/etc/nginx/certs:ro
+      # 如需微信 web-view 业务域名校验文件，挂载至 /usr/share/nginx/wechat-verify
+      # - ./wechat-verify:/usr/share/nginx/wechat-verify:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - platform_edge
+      - platform_internal
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:
+  app_data:
+  app_uploads:
+
+networks:
+  platform_internal:
+    driver: bridge
+    internal: true
+  platform_edge:
+    driver: bridge

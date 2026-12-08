@@ -1,5 +1,5 @@
-// view-plans.js — 我的方案：保存当前选中家具为方案 + 按手机号查方案列表 + 接着看/预约到店。
-// 约定：export async function mount(root, ctx)，可 return cleanup 函数。
+// view-plans.js — 我的方案：
+// 修复保存方案漏传 compositionUrl/roomUrl + 支持多商品组合清单算总价 + 家庭群对比长图 + 分享链接页内家人投票点赞。
 import { COLOR_SWATCHES } from './furniture.js';
 
 const MATERIAL_LABELS = {
@@ -12,10 +12,6 @@ function todayLabel() {
   return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`;
 }
 
-/** 颜色值归一化。历史上「颜色」这一条被三条路径送过三种东西：
- *  view-3d 存方案送色板 id（'rust'）、scene:style 广播送 hex（'#A9683C'）、
- *  还有直接送中文名的。三种都认——取中文名当标签（顾客看得懂），取 hex 画圆点。
- *  认不出来时照原样显示文字、不画圆点，绝不显示成 hex 或英文 id。 */
 function resolveColor(raw) {
   const v = typeof raw === 'string' ? raw.trim() : '';
   if (!v) return null;
@@ -28,13 +24,12 @@ function resolveColor(raw) {
   return { label: v, hex: null };
 }
 
-/** 颜色小圆点（color 是 #rrggbb 之类才画圆点，否则只显示文字） */
 function colorDot(ctx, color) {
   const { el } = ctx.ui;
   const isHex = typeof color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(color.trim());
   if (!isHex) return null;
   return el('span', {
-    style: `width:14px;height:14px;border-radius:50%;flex:0 0 auto;display:inline-block;` +
+    style: 'width:14px;height:14px;border-radius:50%;flex:0 0 auto;display:inline-block;' +
       `border:1px solid rgba(44,44,44,.18);background:${color.trim()};`,
   });
 }
@@ -48,58 +43,214 @@ function tag(ctx, text, color) {
   }, dot ? [dot, el('span', { text })] : [text]);
 }
 
+function shareLinkForToken(token) {
+  if (!token) return `${window.location.origin}${window.location.pathname}`;
+  const url = new URL(window.location.href);
+  url.searchParams.set('share', token);
+  url.hash = '';
+  return url.toString();
+}
+
 export async function mount(root, ctx) {
-  const { el, axingSay } = ctx.ui;
-  // app.js 注入的 ctx.api 是 api.js 的模块命名空间（{ ApiError, api }），
-  // 真正的请求对象在 ctx.api.api 上；这里两种形状都兼容。
+  const { el, icon, parsePrice, priceText } = ctx.ui;
   const api = (ctx.api && ctx.api.api) || ctx.api || {};
   const cleanups = [];
   const stack = el('div.stack');
   root.appendChild(stack);
 
-  // 3D view 会广播 scene:style { color, materialId }，保存方案时一起带上
   let style = {};
-  const offStyle = ctx.on('scene:style', (payload) => {
+  cleanups.push(ctx.on('scene:style', (payload) => {
     if (payload && typeof payload === 'object') style = { ...style, ...payload };
-  });
-  cleanups.push(offStyle);
+  }));
 
   // ---------- 顶部说明 ----------
   stack.appendChild(el('div', {}, [
     el('p.sec-eyebrow', { text: 'MY PLANS' }),
     el('h2.sec-title', { text: '我的方案' }),
-    el('p.sec-desc', { text: '把看中的家具收成一个方案，随时接着看，也能直接约到店体验。' }),
+    el('p.sec-desc', { text: '把试摆效果图和看中的多件家具收成整屋方案，可算组合总价、发家庭群投票或预约到店。' }),
   ]));
 
-  // ---------- 保存当前方案 ----------
+  // ---------- 分享方案家庭投票卡（URL 带 ?share=<token> 时展示） ----------
+  const sharedSlot = el('div');
+  stack.appendChild(sharedSlot);
+
+  async function loadSharedVoteCard(token) {
+    if (!token || !ctx.isMultiTenant) return;
+    sharedSlot.replaceChildren(el('div.loading-line', { text: '正在加载家人分享的搭配方案…' }));
+    try {
+      const data = await api.getSharedScene(token);
+      const scene = (data && (data.scene || data)) || null;
+      if (!scene) { sharedSlot.textContent = ''; return; }
+      const items = Array.isArray(scene.items) ? scene.items : [];
+      const votes = scene.votes || { like: 0, pass: 0 };
+      let likeCount = Number(votes.like || votes.likes || 0);
+      let passCount = Number(votes.pass || votes.maybe || 0);
+      let voted = false;
+
+      const likeLabel = el('span', { text: `喜欢这套 (${likeCount})` });
+      const passLabel = el('span', { text: `再看看 (${passCount})` });
+
+      const doVote = async (choice) => {
+        if (voted) { ctx.toast('您已经投过票啦'); return; }
+        try {
+          const res = await api.voteSharedScene(token, { choice, vote: choice });
+          const nextVotes = (res && (res.votes || (res.scene && res.scene.votes))) || null;
+          if (nextVotes) {
+            likeCount = Number(nextVotes.like || nextVotes.likes || likeCount);
+            passCount = Number(nextVotes.pass || nextVotes.maybe || passCount);
+          } else if (choice === 'like') likeCount += 1;
+          else passCount += 1;
+          voted = true;
+          likeLabel.textContent = `喜欢这套 (${likeCount})`;
+          passLabel.textContent = `再看看 (${passCount})`;
+          ctx.toast('投票已记录，家人立刻能看到！');
+        } catch (err) {
+          ctx.toast(ctx.humanError(err));
+        }
+      };
+
+      const compUrl = scene.compositionUrl || (items.find((i) => i.compositionUrl) || {}).compositionUrl || '';
+      const rUrl = scene.roomUrl || (items.find((i) => i.roomUrl) || {}).roomUrl || '';
+
+      sharedSlot.replaceChildren(el('div.ax-vote-card', {}, [
+        el('p.sec-eyebrow', { text: 'FAMILY VOTE · 家庭群投票方案', style: 'margin:0;color:var(--c-apricot-ink);' }),
+        el('strong', { text: scene.title || scene.name || '我家搭配方案', style: 'font-size:17px;font-weight:500;' }),
+        (compUrl || rUrl) ? el('div.ax-plan-thumbs', {}, [
+          compUrl ? el('div.ax-plan-thumb', {}, [el('img', { src: compUrl, alt: '试摆效果' }), el('span', { text: '试摆效果' })]) : null,
+          rUrl ? el('div.ax-plan-thumb', {}, [el('img', { src: rUrl, alt: '客厅实拍' }), el('span', { text: '客厅原图' })]) : null,
+        ].filter(Boolean)) : null,
+        items.length ? el('div.stack.stack--sm', {}, items.map((it) => el('div.spec-row', { style: 'padding:6px 0;' }, [
+          el('span', { text: it.productName || it.name || it.productId }),
+          el('span', { text: priceText(it.productPrice || it.price) }),
+        ]))) : null,
+        el('div.row', { style: 'gap:8px;' }, [
+          el('button.btn.btn--apricot.grow', { type: 'button', style: 'min-height:44px;', onclick: () => doVote('like') }, [icon('thumb'), likeLabel]),
+          el('button.btn.btn--ghost.grow', { type: 'button', style: 'min-height:44px;', onclick: () => doVote('pass') }, [passLabel]),
+        ]),
+      ].filter(Boolean)));
+    } catch {
+      sharedSlot.textContent = '';
+    }
+  }
+
+  if (ctx.tenant && ctx.tenant.shareToken) {
+    loadSharedVoteCard(ctx.tenant.shareToken);
+  }
+
+  // ---------- 保存当前方案（支持多商品组合清单 + 试摆前后图） ----------
   const nameInput = el('input', { id: 'ax-pl-name', type: 'text', maxlength: '40', value: `我的家 · ${todayLabel()}` });
   const phoneInput = el('input', { id: 'ax-pl-phone', type: 'tel', placeholder: '11 位手机号（填了才好找回）', maxlength: '11', inputmode: 'numeric', value: ctx.state.phone || '' });
   const saveBtn = el('button.btn.btn--apricot.btn--block.btn--lg', { type: 'button', id: 'ax-pl-save', text: '保存当前方案' });
   const saveLine = el('div.loading-line');
 
-  // 当前选中家具卡：别处（商品页 / 3D / 试摆）选了家具，这里跟着变
   const currentBox = el('div.card');
+
+  function getActiveBundleItems() {
+    const list = Array.isArray(ctx.state.planItems) ? ctx.state.planItems.slice() : [];
+    const s = ctx.state;
+    if (s.productId && !list.some((x) => x.productId === s.productId)) {
+      list.unshift({
+        productId: s.productId,
+        productName: s.productName || s.productId,
+        productPrice: s.productPrice || '',
+        productImage: s.productImage || '',
+      });
+    }
+    return list;
+  }
+
   function renderCurrent() {
-    const p = ctx.state;
+    const s = ctx.state;
+    const bundle = getActiveBundleItems();
     currentBox.textContent = '';
-    currentBox.appendChild(el('div.card__body.row', { style: 'align-items:center;gap:12px;' }, [
-      el('div', {
-        style: 'width:56px;height:56px;border-radius:var(--radius-sm);flex:0 0 auto;overflow:hidden;' +
-          'background:var(--c-stone);display:flex;align-items:center;justify-content:center;',
-      }, p.productImage ? [el('img', { src: p.productImage, alt: '', style: 'width:100%;height:100%;object-fit:cover;' })] : ['—']),
-      el('div.grow', {}, [
-        el('div', { text: p.productName || '还没选家具', style: 'font-size:14px;letter-spacing:.06em;' }),
-        el('div.tiny.muted', { text: p.productId || '先在家具页或 3D 里挑一件', style: 'margin-top:2px;' }),
-      ]),
-    ]));
+    const body = el('div.card__body.stack.stack--sm');
+
+    // 预览已附带的客厅原图 & 最新试摆图
+    if (s.lastTryonUrl || s.roomUrl) {
+      body.appendChild(el('div.ax-plan-thumbs', {}, [
+        s.lastTryonUrl ? el('div.ax-plan-thumb', {}, [
+          el('img', { src: s.lastTryonUrl, alt: '最新试摆图' }),
+          el('span', { text: '已附带试摆图' }),
+        ]) : null,
+        s.roomUrl ? el('div.ax-plan-thumb', {}, [
+          el('img', { src: s.roomUrl, alt: '我的客厅' }),
+          el('span', { text: '已附带客厅照' }),
+        ]) : null,
+      ].filter(Boolean)));
+    }
+
+    if (!bundle.length) {
+      body.appendChild(el('div.row', { style: 'align-items:center;gap:12px;' }, [
+        el('div', {
+          style: 'width:56px;height:56px;border-radius:var(--radius-sm);flex:0 0 auto;background:var(--c-stone);display:flex;align-items:center;justify-content:center;',
+        }, ['—']),
+        el('div.grow', {}, [
+          el('div', { text: '还没选家具', style: 'font-size:14px;letter-spacing:.06em;' }),
+          el('div.tiny.muted', { text: '先在商品页或 3D 里挑一件，支持多件组合算总价', style: 'margin-top:2px;' }),
+        ]),
+      ]));
+    } else {
+      let totalYuan = 0;
+      let pricedCount = 0;
+      bundle.forEach((it) => {
+        const pNum = parsePrice(it.productPrice);
+        if (pNum != null) { totalYuan += pNum; pricedCount += 1; }
+        body.appendChild(el('div.row', { style: 'align-items:center;gap:10px;' }, [
+          el('div', {
+            style: 'width:48px;height:48px;border-radius:var(--radius-sm);flex:0 0 auto;overflow:hidden;' +
+              'background:var(--c-stone);display:flex;align-items:center;justify-content:center;',
+          }, it.productImage ? [el('img', { src: it.productImage, alt: '', style: 'width:100%;height:100%;object-fit:cover;' })] : ['—']),
+          el('div.grow', { style: 'min-width:0;' }, [
+            el('div', { text: it.productName || it.productId, style: 'font-size:13.5px;line-height:1.45;' }),
+            el('div.tiny.muted', { text: priceText(it.productPrice) }),
+          ]),
+          bundle.length > 1 ? el('button.btn.btn--ghost', {
+            type: 'button',
+            text: '移除',
+            style: 'min-height:36px;padding:4px 10px;font-size:11px;',
+            onclick: () => {
+              const next = bundle.filter((x) => x.productId !== it.productId);
+              ctx.setState({ planItems: next });
+              if (ctx.state.productId === it.productId) {
+                const head = next[0] || null;
+                ctx.setState({
+                  productId: head ? head.productId : null,
+                  productName: head ? head.productName : null,
+                  productPrice: head ? head.productPrice : null,
+                  productImage: head ? head.productImage : null,
+                });
+              }
+              renderCurrent();
+            },
+          }) : null,
+        ].filter(Boolean)));
+      });
+
+      if (pricedCount > 0) {
+        body.appendChild(el('div.row.row--between', {
+          style: 'padding-top:8px;border-top:1px dashed rgba(217,212,205,.85);font-size:13px;',
+        }, [
+          el('span.muted', { text: `组合共 ${bundle.length} 件 · 预估总价` }),
+          el('strong', { text: `¥${totalYuan.toLocaleString('zh-CN')} 起`, style: 'color:var(--c-apricot-ink);font-weight:500;' }),
+        ]));
+      }
+    }
+
+    body.appendChild(el('button.btn.btn--ghost.btn--block', {
+      type: 'button',
+      style: 'min-height:40px;padding:8px 12px;',
+      onclick: () => ctx.go('view-products'),
+    }, [icon('plus'), '再去商品页加一件凑组合']));
+
+    currentBox.appendChild(body);
   }
   renderCurrent();
-  const offCurrent = ctx.on('product:selected', renderCurrent);
-  cleanups.push(offCurrent);
+  cleanups.push(ctx.on('product:selected', renderCurrent));
+  cleanups.push(ctx.on('state:changed', renderCurrent));
 
   async function save() {
-    const productId = ctx.state.productId;
-    if (!productId) {
+    const bundle = getActiveBundleItems();
+    if (!bundle.length) {
       ctx.toast('先挑一件家具再保存——去「商品」或「3D」看看');
       return;
     }
@@ -109,20 +260,37 @@ export async function mount(root, ctx) {
       phoneInput.focus();
       return;
     }
-    const item = { productId };
-    if (style.color) item.color = String(style.color).slice(0, 20);
-    if (style.materialId) item.materialId = String(style.materialId).slice(0, 20);
+
+    const items = bundle.map((it, idx) => {
+      const entry = {
+        productId: it.productId,
+        productName: it.productName || undefined,
+        productPrice: it.productPrice || undefined,
+        productImage: it.productImage || undefined,
+      };
+      if (idx === 0) {
+        if (style.color) entry.color = String(style.color).slice(0, 20);
+        if (style.materialId) entry.materialId = String(style.materialId).slice(0, 20);
+        // P0-5 核心修复：完整保存试摆合成图 + 顾客客厅原图！
+        if (ctx.state.lastTryonUrl) entry.compositionUrl = ctx.state.lastTryonUrl;
+        if (ctx.state.roomUrl) entry.roomUrl = ctx.state.roomUrl;
+      }
+      return entry;
+    });
 
     saveBtn.disabled = true;
     saveBtn.textContent = '正在保存…';
-    saveLine.textContent = '阿杏正在把方案收好';
+    saveLine.textContent = '正在把方案和试摆图一起收好…';
     try {
       const data = await api.saveScene({
-        name: nameInput.value.trim(), phone, items: [item],
+        name: nameInput.value.trim(),
+        phone,
+        roomUrl: ctx.state.roomUrl || '',
+        items,
       });
       if (phone) ctx.setState({ phone });
       const saved = (data && data.scene) || null;
-      ctx.toast(saved ? `已保存：${saved.name}` : '方案已保存');
+      ctx.toast(saved ? `已保存：${saved.name || saved.title || '我的方案'}` : '方案已保存');
       loadMine(phone || myPhoneForQuery());
     } catch (err) {
       ctx.toast(ctx.humanError(err));
@@ -154,13 +322,18 @@ export async function mount(root, ctx) {
 
   async function loadMine(phoneArg) {
     const phone = (phoneArg || myListPhone || phoneInput.value || '').trim();
-    if (!/^1[3-9]\d{9}$/.test(phone)) {
+    if (!ctx.isMultiTenant && !/^1[3-9]\d{9}$/.test(phone)) {
       listSlot.textContent = '';
-      listSlot.appendChild(el('div.empty', { text: '填一下手机号，阿杏把你保存的方案找出来' }));
+      listSlot.appendChild(el('div.empty', { text: '填一下手机号，把你保存的方案找出来' }));
+      return;
+    }
+    if (phone && !/^1[3-9]\d{9}$/.test(phone)) {
+      listSlot.textContent = '';
+      listSlot.appendChild(el('div.empty', { text: '填一下 11 位手机号，把你保存的方案找出来' }));
       return;
     }
     myListPhone = phone;
-    phoneInput.value = phone;
+    if (phone) phoneInput.value = phone;
     listLoading.textContent = '正在找你的方案…';
     listSlot.textContent = '';
     try {
@@ -180,19 +353,43 @@ export async function mount(root, ctx) {
 
   function sceneCard(scene) {
     const items = Array.isArray(scene.items) ? scene.items : [];
-    const date = (scene.createdAt || '').slice(0, 10);
+    const date = (scene.createdAt || scene.created_at || '').slice(0, 10);
+    const shareToken = scene.shareToken || scene.share_token || '';
+    const compUrl = scene.compositionUrl || (items.find((i) => i.compositionUrl) || {}).compositionUrl || '';
+    const rUrl = scene.roomUrl || scene.room_url || (items.find((i) => i.roomUrl) || {}).roomUrl || '';
     const card = el('div.card');
+
+    let totalYuan = 0;
+    let pricedCount = 0;
+    items.forEach((it) => {
+      const n = parsePrice(it.productPrice || it.price);
+      if (n != null) { totalYuan += n; pricedCount += 1; }
+    });
 
     const head = el('div.card__body.row.row--between', { style: 'align-items:flex-start;gap:10px;' }, [
       el('div.grow', {}, [
-        el('div', { text: scene.name || '我的家', style: 'font-size:15px;letter-spacing:.06em;' }),
-        el('div.tiny.muted', { text: date || '', style: 'margin-top:2px;' }),
+        el('div', { text: scene.name || scene.title || '我的家', style: 'font-size:15px;letter-spacing:.06em;' }),
+        el('div.tiny.muted', { text: [date, pricedCount ? `预估合计 ¥${totalYuan.toLocaleString('zh-CN')} 起` : ''].filter(Boolean).join(' · '), style: 'margin-top:2px;' }),
       ]),
       el('div.tiny.muted', { text: `${items.length} 件`, style: 'flex:0 0 auto;' }),
     ]);
     card.appendChild(head);
 
     const body = el('div', { style: 'padding:0 16px 16px;display:flex;flex-direction:column;gap:12px;' });
+
+    // 渲染试摆效果图 + 原客厅图（支持点击放大）
+    if (compUrl || rUrl) {
+      const thumbPair = el('div.ax-plan-thumbs', {}, [
+        compUrl ? el('div.ax-plan-thumb', {
+          onclick: () => ctx.ui.showImageModal({ title: `${scene.name || '我的方案'} · 试摆效果图`, dataUrl: compUrl, filename: 'tryon-plan.png' }),
+        }, [el('img', { src: compUrl, alt: '试摆效果图' }), el('span', { text: '试摆效果图' })]) : null,
+        rUrl ? el('div.ax-plan-thumb', {
+          onclick: () => ctx.ui.showImageModal({ title: `${scene.name || '我的方案'} · 原客厅实拍`, dataUrl: rUrl, filename: 'room-plan.png' }),
+        }, [el('img', { src: rUrl, alt: '原客厅实拍' }), el('span', { text: '客厅原图' })]) : null,
+      ].filter(Boolean));
+      body.appendChild(thumbPair);
+    }
+
     items.forEach((it) => {
       const tags = [];
       const c = resolveColor(it.color);
@@ -204,16 +401,18 @@ export async function mount(root, ctx) {
             'background:var(--c-stone);display:flex;align-items:center;justify-content:center;',
         }, it.productImage ? [el('img', { src: it.productImage, alt: '', style: 'width:100%;height:100%;object-fit:cover;' })] : ['—']),
         el('div.grow', { style: 'min-width:0;' }, [
-          el('div', { text: it.productName || it.productId, style: 'font-size:13px;line-height:1.5;' }),
+          el('div', { text: it.productName || it.name || it.productId, style: 'font-size:13px;line-height:1.5;' }),
           tags.length ? el('div.row', { style: 'gap:6px;margin-top:4px;flex-wrap:wrap;' }, tags) : null,
         ].filter(Boolean)),
       ]));
     });
     card.appendChild(body);
 
-    const ops = el('div', { style: 'padding:0 16px 16px;display:flex;gap:8px;' }, [
+    const ops = el('div', { style: 'padding:0 16px 16px;display:flex;gap:8px;flex-wrap:wrap;' }, [
       el('button.btn', {
-        type: 'button', text: '接着看', style: 'flex:1;',
+        type: 'button',
+        text: '接着看',
+        style: 'flex:1;min-height:44px;',
         onclick: async () => {
           const first = items[0];
           if (!first) return;
@@ -222,16 +421,43 @@ export async function mount(root, ctx) {
             productName: first.productName || null,
             productImage: first.productImage || null,
             productPrice: first.productPrice || null,
+            roomUrl: rUrl || ctx.state.roomUrl,
+            lastTryonUrl: compUrl || ctx.state.lastTryonUrl,
           });
           try {
             const data = await api.product(first.productId);
             if (data && data.product) ctx.pickProduct(data.product);
-          } catch { /* 离线也用已有信息继续 */ }
-          ctx.go('view-3d');
+          } catch { /* ignore */ }
+          ctx.go(compUrl ? 'view-tryon' : 'view-3d');
         },
       }),
+      el('button.btn.btn--apricot', {
+        type: 'button',
+        style: 'flex:1;min-height:44px;',
+        onclick: async () => {
+          const first = items[0] || {};
+          const link = shareLinkForToken(shareToken);
+          const dataUrl = await ctx.ui.generateComparePoster({
+            productName: items.map((i) => i.productName || i.productId).join(' + ') || scene.name || '整屋方案',
+            productPrice: pricedCount ? `组合预估 ¥${totalYuan.toLocaleString('zh-CN')} 起` : (first.productPrice || '到店询价'),
+            roomUrl: rUrl,
+            resultUrl: compUrl || first.productImage || '',
+            shareUrl: link,
+            summaryNote: `家庭群投票方案：${scene.name || '我的家'}（共 ${items.length} 件）`,
+          });
+          ctx.ui.showImageModal({
+            title: '家庭群对比投票长图',
+            subtitle: shareToken ? '可下载长图或复制投票链接发到微信群让家人点赞！' : '可长按保存长图发到微信家庭群',
+            dataUrl,
+            filename: `家庭方案-${scene.id || 'plan'}.png`,
+            shareUrl: link,
+          });
+        },
+      }, [icon('share'), '发家庭群投票']),
       el('button.btn.btn--ghost', {
-        type: 'button', text: '预约到店', style: 'flex:1;',
+        type: 'button',
+        text: '预约到店',
+        style: 'flex:1;min-height:44px;',
         onclick: () => {
           const ids = items.map((it) => it.productId).filter(Boolean);
           if (ids.length) ctx.setState({ productIds: ids, productId: ids[0] });
@@ -252,13 +478,13 @@ export async function mount(root, ctx) {
     listSlot,
   ]));
 
-  // 初始：有手机号就自动拉一次，否则给空态引导
-  if (/^1[3-9]\d{9}$/.test(ctx.state.phone || '')) loadMine(ctx.state.phone);
-  else {
+  if (/^1[3-9]\d{9}$/.test(ctx.state.phone || '') || ctx.isMultiTenant) {
+    loadMine(ctx.state.phone || '');
+  } else {
     listSlot.appendChild(el('div.empty', {
       text: '还没有方案。上面选一件家具，点「保存当前方案」，这儿就能翻到了。',
     }));
   }
 
-  return () => cleanups.forEach((fn) => { try { fn(); } catch { /* 忽略清理异常 */ } });
+  return () => cleanups.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
 }

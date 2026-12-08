@@ -6,25 +6,39 @@
 <meta name="theme-color" content="#3a2818">
 <title>商品管理 · 银杏家具后台</title>
 <style>
-:root{--ink:#1a1a1a;--ink2:#3a3a3a;--paper:#faf6ef;--coffee:#3a2818;--red:#d94f3e;--green:#1f7a3a}
+:root{--ink:#1a1a1a;--ink2:#3a3a3a;--paper:#faf6ef;--coffee:#3a2818;--line:#d8ccb8;--red:#d94f3e;--green:#1f7a3a}
 *{margin:0;padding:0;box-sizing:border-box}
 html{font-size:18px}
 body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:var(--paper);color:var(--ink);padding-bottom:80px}
 .nav{background:var(--coffee);color:#fff;padding:18px 20px;display:flex;align-items:center;gap:16px}
 .nav a{color:#fff;font-size:1.2rem;text-decoration:none}
-.wrap{max-width:1100px;margin:0 auto;padding:24px 20px}
+.wrap{max-width:1100px;margin:0 auto;padding:24px 16px}
 h1{font-size:2rem;color:var(--coffee);margin-bottom:8px}
-p.lead{color:#444;margin-bottom:18px}
-.toolbar{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px;align-items:center}
-.toolbar a,.toolbar button{padding:12px 18px;background:var(--coffee);color:#fff;border:none;border-radius:10px;font-size:1.05rem;font-weight:700;text-decoration:none;cursor:pointer}
+p.lead{color:#444;margin-bottom:16px}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;align-items:center}
+.toolbar a,.toolbar button{padding:11px 16px;background:var(--coffee);color:#fff;border:none;border-radius:10px;font-size:1rem;font-weight:700;text-decoration:none;cursor:pointer}
 .toolbar a.alt{background:#fff;color:var(--coffee);border:1.5px solid var(--coffee)}
-.toolbar input[type=text]{padding:10px 14px;font-size:1rem;border:2px solid #c8b89a;border-radius:10px;background:#fff;flex:1;min-width:200px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px}
+.toolbar input[type=text]{padding:10px 14px;font-size:1rem;border:2px solid #c8b89a;border-radius:10px;background:#fff;flex:1 1 180px;min-width:140px;max-width:100%}
+.status-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.stab{padding:9px 15px;border-radius:999px;border:1.5px solid #c8b89a;background:#fff;color:var(--coffee);font-size:.92rem;font-weight:700;cursor:pointer}
+.stab.active{background:var(--coffee);color:#fff;border-color:var(--coffee)}
+.batch-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;margin-bottom:16px;background:#fff;border:1.5px solid var(--line);border-radius:12px}
+.pick-all-wrap{display:inline-flex;align-items:center;gap:6px;font-size:.92rem;font-weight:700;color:var(--coffee);cursor:pointer;user-select:none}
+.pick-all-wrap input{width:18px;height:18px;accent-color:var(--coffee)}
+.sel-count{font-size:.88rem;color:#666;font-weight:700;margin-right:auto}
+.batch-bar button{padding:8px 13px;border-radius:8px;font-size:.88rem;font-weight:700;cursor:pointer;border:none}
+.btn-batch-on{background:var(--green);color:#fff}
+.btn-batch-off{background:var(--red);color:#fff}
+.btn-batch-toggle{background:var(--paper);color:var(--coffee);border:1.5px solid var(--coffee)!important}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:18px}
 .card{background:#fff;border:2px solid var(--paper);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;transition:border-color .15s}
 .card.off-shelf{border-color:var(--red)}
+.card.selected{border-color:var(--coffee);box-shadow:0 0 0 2px rgba(58,40,24,.18)}
 .card:hover{border-color:var(--coffee)}
-.img{aspect-ratio:1/1;background:var(--coffee);overflow:hidden}
+.img{position:relative;aspect-ratio:1/1;background:var(--coffee);overflow:hidden}
 .img img{width:100%;height:100%;object-fit:cover}
+.card-pick{position:absolute;top:10px;left:10px;z-index:2;display:inline-flex;align-items:center;gap:5px;padding:5px 9px;background:rgba(255,255,255,.92);border-radius:999px;font-size:.78rem;font-weight:700;color:var(--coffee);box-shadow:0 2px 6px rgba(0,0,0,.15);cursor:pointer;user-select:none}
+.card-pick input{width:17px;height:17px;accent-color:var(--coffee);cursor:pointer}
 .meta{padding:14px;display:flex;flex-direction:column;gap:6px;flex:1}
 .meta h3{font-size:1.05rem;font-weight:800;color:var(--ink);line-height:1.25}
 .meta .price{color:var(--coffee);font-weight:700;font-size:.95rem}
@@ -43,13 +57,21 @@ p.lead{color:#444;margin-bottom:18px}
 .msg.ok{display:block;background:var(--green);color:#fff}
 .msg.err{display:block;background:var(--red);color:#fff}
 /* modal */
-.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:200;padding:20px}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:200;padding:16px}
 .modal-bg.show{display:flex}
-.modal{background:#fff;max-width:560px;width:100%;border-radius:14px;padding:28px;max-height:90vh;overflow:auto}
-.modal h2{color:var(--coffee);margin-bottom:16px;font-size:1.5rem}
+.modal{background:#fff;max-width:560px;width:100%;border-radius:14px;padding:24px;max-height:90vh;overflow:auto}
+.modal h2{color:var(--coffee);margin-bottom:14px;font-size:1.45rem}
 .modal label{display:block;font-size:.95rem;font-weight:700;margin:14px 0 6px;color:var(--ink)}
 .modal input,.modal textarea,.modal select{width:100%;padding:12px;font-size:1rem;border:2px solid #c8b89a;border-radius:10px;background:#fff;font-family:inherit}
+.modal input[type=file]{padding:9px}
 .modal textarea{min-height:80px;resize:vertical}
+.img-editor{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px;background:var(--paper);border-radius:10px;border:1.5px solid var(--line)}
+.img-editor img{width:84px;height:84px;object-fit:cover;border-radius:8px;border:1.5px solid #c8b89a;background:#fff;flex-shrink:0}
+.img-editor-ctrl{flex:1 1 200px;display:flex;flex-direction:column;gap:8px}
+.btn-upload-img{padding:10px 14px;background:var(--coffee);color:#fff;border:none;border-radius:8px;font-size:.92rem;font-weight:700;cursor:pointer;width:100%}
+.img-status{font-size:.82rem;color:#555;line-height:1.4}
+.img-status.ok{color:var(--green);font-weight:700}
+.img-status.err{color:var(--red);font-weight:700}
 .modal .row{display:flex;gap:10px;margin-top:24px}
 .modal .row button{flex:1;padding:14px;border:none;border-radius:10px;font-size:1.05rem;font-weight:800;cursor:pointer}
 .btn-save{background:var(--coffee);color:#fff}
@@ -66,12 +88,25 @@ button[disabled]{opacity:.5;cursor:not-allowed}
 <main class="wrap">
   <a class="back" href="/admin/index" style="display:inline-block;margin-bottom:14px;color:var(--coffee);font-size:1.1rem;text-decoration:none">← 返回后台首页</a>
   <h1>📦 商品管理</h1>
-  <p class="lead">编辑名称 / 价格 / 尺寸 / 上下架 / 删除。改了立即生效。</p>
+  <p class="lead">编辑名称 / 价格 / 主图 / 尺寸 / 上下架 / 删除。改了立即生效。</p>
 
   <div class="toolbar">
     <a href="/admin/product" class="alt">➕ 添加新商品</a>
     <input type="text" id="filter" placeholder="搜索商品名 / ID / 分类">
-    <button id="toggleAll">批量上下架</button>
+  </div>
+
+  <div class="status-tabs" id="statusTabs" role="tablist" aria-label="商品状态筛选">
+    <button type="button" class="stab active" data-status="all">全部 (<span id="cnt-all">0</span>)</button>
+    <button type="button" class="stab" data-status="on">在售 (<span id="cnt-on">0</span>)</button>
+    <button type="button" class="stab" data-status="off">下架 (<span id="cnt-off">0</span>)</button>
+  </div>
+
+  <div class="batch-bar">
+    <label class="pick-all-wrap"><input type="checkbox" id="selectAllVisible"> 全选当前</label>
+    <span id="selectedCount" class="sel-count">已选 0 款</span>
+    <button type="button" id="batchOnSale" class="btn-batch-on">批量上架</button>
+    <button type="button" id="batchOffShelf" class="btn-batch-off">批量下架</button>
+    <button type="button" id="toggleAll" class="btn-batch-toggle">批量切换</button>
   </div>
 
   <div id="msg" class="msg"></div>
@@ -82,6 +117,15 @@ button[disabled]{opacity:.5;cursor:not-allowed}
 <div id="modal" class="modal-bg">
   <div class="modal">
     <h2 id="modal-title">编辑商品</h2>
+    <label>商品主图（支持直接更换）</label>
+    <div class="img-editor">
+      <img id="m-img-preview" src="/images/sofa-tihua.jpg" alt="当前商品主图">
+      <div class="img-editor-ctrl">
+        <input type="file" id="m-image-file" accept="image/*">
+        <button type="button" class="btn-upload-img" id="m-upload-img">📷 更换主图</button>
+        <div id="m-img-status" class="img-status"></div>
+      </div>
+    </div>
     <label>商品名</label>
     <input id="m-name">
     <label>价格（显示用）</label>
@@ -96,6 +140,7 @@ button[disabled]{opacity:.5;cursor:not-allowed}
       <option value="bed">卧室 · 床</option>
       <option value="cabinet">柜类</option>
       <option value="table">桌几</option>
+      <option value="chair">椅子</option>
       <option value="other">其他</option>
     </select>
     <label>适合谁（大白话，一句话）</label>
@@ -115,17 +160,28 @@ button[disabled]{opacity:.5;cursor:not-allowed}
 <script>
 let products=[];
 let editingId=null;
+let statusFilter='all';
+const selectedIds=new Set();
 const grid=document.getElementById('grid');
 const empty=document.getElementById('empty');
 const msg=document.getElementById('msg');
 const modal=document.getElementById('modal');
+const imgPreview=document.getElementById('m-img-preview');
+const imgFileInput=document.getElementById('m-image-file');
+const imgUploadBtn=document.getElementById('m-upload-img');
+const imgStatus=document.getElementById('m-img-status');
+const selectAllVisible=document.getElementById('selectAllVisible');
+const selectedCountEl=document.getElementById('selectedCount');
 
 // HTML 转义：商品名/价格/图片等来自商品库，拼 innerHTML 前必须转义，防存储型 XSS
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]))}
-const CAT_LABEL={sofa:'沙发',bed:'卧室 · 床',cabinet:'柜类',table:'桌几',other:'其他'};
-function catLabel(c){return CAT_LABEL[c]||c||'家具'}
+const CAT_LABEL={sofa:'沙发',bed:'卧室 · 床',cabinet:'柜类',table:'桌几',chair:'椅子',other:'其他'};
+const CAT_ALIAS={'沙发':'sofa','床':'bed','卧室':'bed','卧室 · 床':'bed','柜子':'cabinet','柜类':'cabinet','餐桌':'table','桌几':'table','椅子':'chair','其他':'other'};
+function normalizeCat(c){return CAT_ALIAS[c]||c||'sofa'}
+function catLabel(c){return CAT_LABEL[c]||CAT_LABEL[CAT_ALIAS[c]]||c||'家具'}
 
 function showMsg(t,ok){msg.textContent=t;msg.className='msg '+(ok?'ok':'err');setTimeout(()=>{msg.className='msg'},3000)}
+function setImgStatus(text,cls=''){imgStatus.textContent=text;imgStatus.className='img-status'+(cls?' '+cls:'')}
 
 // 图挂了不能让它凭空消失：卡片只剩文字时，老板分不清「这张还没传」还是「图加载失败」，
 // 会以为商品数据坏了。换成一句占位，并留个显眼的底色。
@@ -134,9 +190,46 @@ function imgBroken(img){
   const box=img.parentElement;
   if(!box||box.dataset.broken)return;
   box.dataset.broken='1';
-  box.style.cssText='display:flex;align-items:center;justify-content:center;min-height:120px;padding:10px;'+
+  const tip=document.createElement('div');
+  tip.style.cssText='width:100%;height:100%;display:flex;align-items:center;justify-content:center;min-height:120px;padding:10px;'+
     'background:#f6e7e4;color:#8a3b2e;font-size:13px;font-weight:700;text-align:center;line-height:1.5;';
-  box.appendChild(document.createTextNode('图挂了，点编辑重新上传'));
+  tip.textContent='图挂了，点编辑更换主图';
+  box.appendChild(tip);
+}
+
+function updateCounts(){
+  const onCnt=products.filter(p=>p.status!=='下架').length;
+  const offCnt=products.length-onCnt;
+  document.getElementById('cnt-all').textContent=String(products.length);
+  document.getElementById('cnt-on').textContent=String(onCnt);
+  document.getElementById('cnt-off').textContent=String(offCnt);
+}
+
+function getVisibleProducts(filter=''){
+  const f=filter.trim().toLowerCase();
+  return products.filter(p=>{
+    if(statusFilter==='on'&&p.status==='下架')return false;
+    if(statusFilter==='off'&&p.status!=='下架')return false;
+    if(!f)return true;
+    return (p.name||'').toLowerCase().includes(f)
+      ||(p.id||'').toLowerCase().includes(f)
+      ||(p.subtitle||'').toLowerCase().includes(f)
+      ||(p.category||'').toLowerCase().includes(f)
+      ||catLabel(p.category).toLowerCase().includes(f);
+  });
+}
+
+function syncSelectionUI(){
+  const visibleIds=Array.from(document.querySelectorAll('.card')).map(c=>c.dataset.id);
+  selectedCountEl.textContent=`已选 ${selectedIds.size} 款`;
+  const allChecked=visibleIds.length>0&&visibleIds.every(id=>selectedIds.has(id));
+  selectAllVisible.checked=allChecked;
+  document.querySelectorAll('.card').forEach(card=>{
+    const on=selectedIds.has(card.dataset.id);
+    card.classList.toggle('selected',on);
+    const cb=card.querySelector('.card-check');
+    if(cb)cb.checked=on;
+  });
 }
 
 async function load(){
@@ -153,16 +246,28 @@ async function load(){
     return;
   }
   products=list;
+  const validIds=new Set(products.map(p=>p.id));
+  for(const id of Array.from(selectedIds)){if(!validIds.has(id))selectedIds.delete(id)}
+  updateCounts();
   render(document.getElementById('filter').value||'');
 }
 function render(filter=''){
-  const f=filter.trim().toLowerCase();
-  const list=products.filter(p=>!f||p.name.toLowerCase().includes(f)||p.id.toLowerCase().includes(f)||(p.subtitle||'').toLowerCase().includes(f));
-  if(list.length===0){empty.style.display='block';grid.innerHTML='';return}
+  const list=getVisibleProducts(filter);
+  if(list.length===0){
+    empty.style.display='block';
+    grid.innerHTML='';
+    syncSelectionUI();
+    return;
+  }
   empty.style.display='none';
-  grid.innerHTML=list.map(p=>`
-    <div class="card ${p.status==='下架'?'off-shelf':''}" data-id="${esc(p.id)}">
-      <div class="img"><img src="${esc(p.image||'/images/sofa-tihua.jpg')}" alt="${esc(p.name)}" onerror="imgBroken(this)"></div>
+  grid.innerHTML=list.map(p=>{
+    const checked=selectedIds.has(p.id);
+    return `
+    <div class="card ${p.status==='下架'?'off-shelf':''} ${checked?'selected':''}" data-id="${esc(p.id)}">
+      <div class="img">
+        <label class="card-pick"><input type="checkbox" class="card-check" data-id="${esc(p.id)}" ${checked?'checked':''}><span>选中</span></label>
+        <img src="${esc(p.image||'/images/sofa-tihua.jpg')}" alt="${esc(p.name)}" onerror="imgBroken(this)">
+      </div>
       <div class="meta">
         <div class="badge ${p.status==='下架'?'off':''}">${esc(p.status||'在售')} · ${esc(catLabel(p.category))}</div>
         <h3>${esc(p.name||'(无名)')}</h3>
@@ -176,7 +281,9 @@ function render(filter=''){
         <button class="btn-toggle" data-act="toggle" data-id="${esc(p.id)}">${p.status==='下架'?'上架':'下架'}</button>
         <button class="btn-del" data-act="del" data-id="${esc(p.id)}">删除</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
+  syncSelectionUI();
 }
 // 卡片按钮点击：事件委托读 dataset，id 不进内联 JS 字符串字面量
 grid.addEventListener('click', e => {
@@ -187,22 +294,91 @@ grid.addEventListener('click', e => {
   else if (btn.dataset.act === 'toggle') toggle(id);
   else if (btn.dataset.act === 'del') del(id);
 });
+grid.addEventListener('change', e => {
+  const cb = e.target.closest('.card-check');
+  if (!cb) return;
+  const id = cb.dataset.id;
+  if (cb.checked) selectedIds.add(id);
+  else selectedIds.delete(id);
+  syncSelectionUI();
+});
 document.getElementById('filter').addEventListener('input',e=>render(e.target.value));
+document.getElementById('statusTabs').addEventListener('click',e=>{
+  const tab=e.target.closest('.stab[data-status]');
+  if(!tab)return;
+  statusFilter=tab.dataset.status;
+  document.querySelectorAll('.stab').forEach(b=>b.classList.toggle('active',b===tab));
+  render(document.getElementById('filter').value||'');
+});
+selectAllVisible.addEventListener('change',()=>{
+  const visibleIds=Array.from(document.querySelectorAll('.card')).map(c=>c.dataset.id);
+  if(selectAllVisible.checked){visibleIds.forEach(id=>selectedIds.add(id))}
+  else{visibleIds.forEach(id=>selectedIds.delete(id))}
+  syncSelectionUI();
+});
 
 function openEdit(id){
   editingId=id;
   const p=products.find(x=>x.id===id);
   if(!p)return;
+  imgPreview.src=p.image||'/images/sofa-tihua.jpg';
+  imgFileInput.value='';
+  setImgStatus('');
   document.getElementById('m-name').value=p.name||'';
   document.getElementById('m-price').value=p.price||'';
   document.getElementById('m-subtitle').value=p.subtitle||'';
   document.getElementById('m-size').value=p.size||'';
   document.getElementById('m-suitable').value=p.suitableFor||'';
   document.getElementById('m-placement').value=p.placementTip||'';
-  document.getElementById('m-points').value=(p.sellingPoints||[]).join('\n');
-  document.getElementById('m-category').value=p.category||'sofa';
+  const pts=(Array.isArray(p.sellingPoints)&&p.sellingPoints.length)?p.sellingPoints:(Array.isArray(p.highlights)?p.highlights:[]);
+  document.getElementById('m-points').value=pts.join('\n');
+  document.getElementById('m-category').value=normalizeCat(p.category);
   modal.classList.add('show');
 }
+imgFileInput.addEventListener('change',()=>{
+  const file=imgFileInput.files&&imgFileInput.files[0];
+  if(!file){setImgStatus('');return}
+  const reader=new FileReader();
+  reader.onload=e=>{imgPreview.src=e.target.result};
+  reader.readAsDataURL(file);
+  setImgStatus('已选择新图片，点「更换主图」立即上传（或点底部保存一并生效）');
+});
+async function uploadNewMainImage(){
+  if(!editingId)return false;
+  const file=imgFileInput.files&&imgFileInput.files[0];
+  if(!file){
+    imgFileInput.click();
+    return false;
+  }
+  imgUploadBtn.disabled=true;
+  setImgStatus('正在上传新主图…');
+  try{
+    const form=new FormData();
+    form.append('file',file);
+    const r=await fetch(`/api/admin/products/${encodeURIComponent(editingId)}/retake-image`,{method:'POST',body:form});
+    const d=await r.json();
+    if(!d.success){
+      setImgStatus(d.error||'更换主图失败','err');
+      showMsg(d.error||'更换主图失败',false);
+      return false;
+    }
+    const newUrl=(d.data&&d.data.url)||(d.data&&d.data.product&&d.data.product.image)||'';
+    if(newUrl)imgPreview.src=newUrl;
+    imgFileInput.value='';
+    setImgStatus('✅ 主图已更新','ok');
+    showMsg('✅ 主图已更换',true);
+    await load();
+    return true;
+  }catch(e){
+    setImgStatus('网络出错，请重试','err');
+    showMsg('网络出错',false);
+    return false;
+  }finally{
+    imgUploadBtn.disabled=false;
+  }
+}
+imgUploadBtn.onclick=()=>{uploadNewMainImage()};
+
 document.getElementById('m-cancel').onclick=()=>{modal.classList.remove('show');editingId=null};
 document.getElementById('m-regen').onclick=async()=>{
   if(!editingId)return;
@@ -224,6 +400,11 @@ document.getElementById('m-regen').onclick=async()=>{
 };
 document.getElementById('m-save').onclick=async()=>{
   if(!editingId)return;
+  // 若已选中新主图尚未上传，先自动上传再保存文本字段
+  if(imgFileInput.files&&imgFileInput.files[0]){
+    const uploaded=await uploadNewMainImage();
+    if(!uploaded)return;
+  }
   const body={
     name:document.getElementById('m-name').value.trim(),
     price:document.getElementById('m-price').value.trim(),
@@ -259,29 +440,51 @@ async function del(id){
     const r=await fetch(`/api/admin/products/${id}`,{method:'DELETE'});
     const d=await r.json();
     if(!d.success){showMsg(d.error||'删除失败',false);return}
+    selectedIds.delete(id);
     showMsg('✅ 已删除',true);
     await load();
   }catch(e){showMsg('网络出错',false)}
 }
 
+async function runCheckedBatch(action, label){
+  const ids=Array.from(selectedIds);
+  if(ids.length===0){
+    showMsg(`请先勾选要${label}的商品`,false);
+    return;
+  }
+  if(!confirm(`确定将已勾选的 ${ids.length} 款商品批量${label}？\n\n操作后顾客端会立刻生效。`))return;
+  try{
+    const r=await fetch('/api/admin/products/batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids,action})});
+    const d=await r.json();
+    if(!d.success){showMsg(d.error||`批量${label}失败`,false);return}
+    selectedIds.clear();
+    showMsg(`✅ 已批量${label} ${d.data.count} 款`,true);
+    await load();
+  }catch(e){showMsg('网络出错',false)}
+}
+document.getElementById('batchOnSale').onclick=()=>runCheckedBatch('set_on_sale','上架');
+document.getElementById('batchOffShelf').onclick=()=>runCheckedBatch('set_off_shelf','下架');
+
 document.getElementById('toggleAll').onclick=async()=>{
-  const ids=Array.from(document.querySelectorAll('.card')).map(c=>c.dataset.id);
+  const checked=Array.from(selectedIds);
+  const shownIds=Array.from(document.querySelectorAll('.card')).map(c=>c.dataset.id);
+  const ids=checked.length>0?checked:shownIds;
   if(ids.length===0){showMsg('没有可切换的商品',false);return}
-  // ⚠️ 确认框必须报数量和方向。原文案「把所有当前显示的商品都上下架切换？」一个数字都没有，
-  // 无筛选时这一下覆盖全店 32 款——老板想批量上几个新品，结果把整店全切了。
-  // 而且 ids 取的是「当前筛选后」的卡片，老板刚搜过关键字时实际影响范围与按钮语义不符，
-  // 所以把受影响数和上/下架各几款都摆出来，让他在点下去之前能核對。
-  const shown=products.filter(p=>ids.includes(p.id));
-  const onSale=shown.filter(p=>p.status!=='下架').length;
-  const goingOff=onSale, goingOn=shown.length-onSale;
+  // ⚠️ 确认框必须报数量和范围：有勾选只切勾选；未勾选时向后兼容全量切换并明确报出数量与范围。
+  const targets=products.filter(p=>ids.includes(p.id));
+  const onSale=targets.filter(p=>p.status!=='下架').length;
+  const goingOff=onSale, goingOn=targets.length-onSale;
   const detail=goingOff&&goingOn?`（其中下架 ${goingOff} 款、上架 ${goingOn} 款）`:'';
-  const scope=document.getElementById('filter').value.trim()
-    ? `当前筛选出的 ${shown.length} 款` : `全店 ${shown.length} 款`;
+  const hasFilter=Boolean(document.getElementById('filter').value.trim())||statusFilter!=='all';
+  const scope=checked.length>0
+    ? `当前筛选中已勾选的 ${targets.length} 款`
+    : (hasFilter ? `当前筛选出的 ${targets.length} 款` : `全店 ${targets.length} 款`);
   if(!confirm(`确定切换${scope}商品的在售状态？${detail}\n\n切换后顾客端会立刻跟着变，确认要点「确定」。`))return;
   try{
     const r=await fetch('/api/admin/products/batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids,action:'toggle'})});
     const d=await r.json();
     if(!d.success){showMsg(d.error||'批量切换失败',false);return}
+    selectedIds.clear();
     showMsg(`✅ 已批量切换 ${d.data.count} 个`,true);
     await load();
   }catch(e){showMsg('网络出错',false)}

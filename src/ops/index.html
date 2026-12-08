@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1E2023" />
+  <title>平台超管运营后台 · 家具 AI 多租户平台</title>
+  <link rel="stylesheet" href="/ops/css/ops.css" />
+</head>
+<body>
+  <!-- 内联 SVG 图标集（零外部 CDN 依赖） -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="ico-shield" viewBox="0 0 24 24">
+        <path d="M12 3 4.5 6v6c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6L12 3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="M9.2 12.2 11.2 14.2 15.2 9.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-dashboard" viewBox="0 0 24 24">
+        <rect x="3.5" y="3.5" width="7" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="13.5" y="3.5" width="7" height="5.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="13.5" y="11.8" width="7" height="8.7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="3.5" y="14.5" width="7" height="6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      </symbol>
+      <symbol id="ico-factory" viewBox="0 0 24 24">
+        <path d="M3.5 20.5V10.5l5.5 3V10.5l5.5 3V6.5h6v14h-17z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <path d="M7.5 20.5v-3.5h3v3.5M14.5 20.5v-3.5h3v3.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      </symbol>
+      <symbol id="ico-ledger" viewBox="0 0 24 24">
+        <rect x="4.5" y="3.5" width="15" height="17" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M8 8.5h8M8 12.5h8M8 16.5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="ico-refresh" viewBox="0 0 24 24">
+        <path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        <path d="M19.5 4.8v4.2h-4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-external" viewBox="0 0 24 24">
+        <path d="M14 4.5h5.5V10M19.5 4.5 11.5 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M18 13.5v4.8a1.2 1.2 0 0 1-1.2 1.2H5.7a1.2 1.2 0 0 1-1.2-1.2V7.2A1.2 1.2 0 0 1 5.7 6h4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="ico-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="ico-bolt" viewBox="0 0 24 24">
+        <path d="M13 2.8 5.8 13h5.4l-.8 8.2L18.2 11h-5.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-check" viewBox="0 0 24 24">
+        <path d="m5 12.5 4.5 4.5 9.5-9.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-logout" viewBox="0 0 24 24">
+        <path d="M14.5 16.5v2a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 6 4h7a1.5 1.5 0 0 1 1.5 1.5v2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        <path d="M10 12h9.5m0 0-3-3m3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-download" viewBox="0 0 24 24">
+        <path d="M12 4.5v10.5m0 0-3.8-3.8M12 15l3.8-3.8M4.5 18.5h15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="ico-eye" viewBox="0 0 24 24">
+        <path d="M2.8 12s3.5-6 9.2-6 9.2 6 9.2 6-3.5 6-9.2 6-9.2-6-9.2-6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <circle cx="12" cy="12" r="2.7" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <!-- ==================== 1. 平台超管登录门 ==================== -->
+  <section id="ops-login-gate" class="login-gate" aria-label="平台超管登录">
+    <div class="login-shell">
+      <div class="login-brand">
+        <div class="login-brand__badge">
+          <svg class="ico"><use href="#ico-shield"/></svg>
+          <span>OPS CONSOLE · 平台超管运营后台</span>
+        </div>
+        <h1 class="login-brand__title">多租户家具 AI 平台中枢</h1>
+        <p class="login-brand__desc">
+          统一审核入驻源头厂与门店、实时监控全平台 AI 算力真实成本与年费毛利、审计不可变 <code>usage_ledger</code> 计费账本并弹性调配租户套餐与算力加油包。
+        </p>
+        <ul class="login-brand__points">
+          <li><strong>租户治理</strong>：待审核工厂一键核验、异常租户秒级挂起/恢复</li>
+          <li><strong>毛利控盘</strong>：实时对账 ARR 年费收入、缓存命中率与上游生图成本</li>
+          <li><strong>算力账本</strong>：逐笔溯源 <code>tryon / avatar / chat</code> 供应商与精确单价</li>
+        </ul>
+      </div>
+
+      <div class="login-card">
+        <div class="login-card__head">
+          <h2>超管身份认证</h2>
+          <p>仅限平台超级管理员访问，登录会话默认有效期 12 小时</p>
+        </div>
+
+        <form id="ops-login-form" class="login-form" novalidate>
+          <div class="field">
+            <label for="ops-phone">超管手机号</label>
+            <input
+              id="ops-phone"
+              name="phone"
+              type="tel"
+              inputmode="numeric"
+              autocomplete="username"
+              placeholder="请输入 11 位超管手机号"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="ops-password">登录密码</label>
+            <div class="password-wrap">
+              <input
+                id="ops-password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="请输入登录密码"
+                required
+              />
+              <button
+                id="ops-toggle-pw"
+                type="button"
+                class="icon-btn"
+                title="显示或隐藏密码"
+                aria-label="显示或隐藏密码"
+              >
+                <svg class="ico"><use href="#ico-eye"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="ops-login-error" class="form-alert" role="alert" hidden></div>
+
+          <button id="ops-login-submit" type="submit" class="btn btn--primary btn--block btn--lg">
+            登录平台运营后台
+          </button>
+
+          <div class="demo-box">
+            <div class="demo-box__meta">
+              <span class="demo-box__tag">默认演示超管凭据</span>
+              <code>13800000001 / ops123456</code>
+            </div>
+            <button id="ops-fill-demo" type="button" class="btn btn--soft btn--sm">
+              一键填入演示凭据
+            </button>
+          </div>
+        </form>
+
+        <div class="login-card__foot">
+          <a href="/mall" class="text-link">公域找厂广场 (/mall)</a>
+          <span class="dot">·</span>
+          <a href="/studio" class="text-link">商家工作台 (/studio)</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 2. 平台超管主控制台 ==================== -->
+  <div id="ops-app-shell" class="ops-shell" hidden>
+    <!-- 左侧炭黑侧栏 -->
+    <aside class="ops-sidebar" aria-label="主导航">
+      <div class="sidebar-brand">
+        <div class="sidebar-brand__mark">
+          <svg class="ico"><use href="#ico-shield"/></svg>
+        </div>
+        <div class="sidebar-brand__text">
+          <strong>平台运营后台</strong>
+          <span>OPS · 多租户中枢</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" role="navigation">
+        <button type="button" class="nav-item active" data-view="all">
+          <svg class="ico"><use href="#ico-dashboard"/></svg>
+          <span>全局总览看板</span>
+        </button>
+        <button type="button" class="nav-item" data-view="tenants">
+          <svg class="ico"><use href="#ico-factory"/></svg>
+          <span>入驻审核与套餐</span>
+          <span id="nav-pending-badge" class="nav-badge" hidden>0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="ledger">
+          <svg class="ico"><use href="#ico-ledger"/></svg>
+          <span>AI 算力计费账本</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section__label">平台关联门户</div>
+        <a href="/mall" target="_blank" rel="noopener" class="sidebar-link">
+          <span>公域找厂广场 (/mall)</span>
+          <svg class="ico"><use href="#ico-external"/></svg>
+        </a>
+        <a href="/studio" target="_blank" rel="noopener" class="sidebar-link">
+          <span>商家自助工作台 (/studio)</span>
+          <svg class="ico"><use href="#ico-external"/></svg>
+        </a>
+        <a href="/s/yinxing" target="_blank" rel="noopener" class="sidebar-link">
+          <span>银杏样板展厅 (/s/yinxing)</span>
+          <svg class="ico"><use href="#ico-external"/></svg>
+        </a>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="admin-chip">
+          <div id="ops-admin-avatar" class="admin-chip__avatar">管</div>
+          <div class="admin-chip__info">
+            <strong id="ops-admin-name">平台运营总管</strong>
+            <span id="ops-admin-phone">138****0001</span>
+          </div>
+        </div>
+        <button id="ops-logout-btn" type="button" class="btn btn--dark-ghost btn--sm btn--block">
+          <svg class="ico"><use href="#ico-logout"/></svg>
+          <span>退出超管登录</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 右侧主工作区 -->
+    <div class="ops-main">
+      <!-- 顶部吸顶栏 -->
+      <header class="ops-topbar">
+        <div class="ops-topbar__left">
+          <h1 class="ops-topbar__title">平台经营与 AI 算力监控中心</h1>
+          <span id="ops-sync-time" class="ops-topbar__meta">等待同步实时数据…</span>
+        </div>
+        <div class="ops-topbar__right">
+          <button id="ops-refresh-all" type="button" class="btn btn--outline btn--sm">
+            <svg class="ico"><use href="#ico-refresh"/></svg>
+            <span>刷新全量数据</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="ops-content">
+        <!-- 顶部 5 张实时 KPI 看板卡片 -->
+        <section id="sec-overview" class="ops-section" aria-label="核心实时指标">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">实时经营与算力毛利看板</h2>
+              <p class="section-sub">数据实时聚合自 <code>tenants</code>、<code>subscriptions</code>、<code>tryon_jobs</code> 与 <code>usage_ledger</code></p>
+            </div>
+            <div id="overview-health-pill" class="health-pill">系统监控正常</div>
+          </div>
+
+          <div id="ops-kpi-grid" class="kpi-grid">
+            <!-- KPI 1: 入驻商家总数 -->
+            <article class="kpi-card" data-kpi="tenants">
+              <div class="kpi-card__top">
+                <span class="kpi-card__label">入驻商家总数</span>
+                <span id="kpi-pending-pill" class="pill pill--neutral">待审核 0</span>
+              </div>
+              <div id="kpi-tenants-val" class="kpi-card__value">--</div>
+              <div id="kpi-tenants-sub" class="kpi-card__sub">源头厂 -- · 零售门店 -- · 厂店一体 --</div>
+            </article>
+
+            <!-- KPI 2: 平台总试摆 & 内容缓存命中率 -->
+            <article class="kpi-card" data-kpi="tryon">
+              <div class="kpi-card__top">
+                <span class="kpi-card__label">平台总试摆与缓存命中率</span>
+                <span id="kpi-cache-rate-pill" class="pill pill--info">命中率 --%</span>
+              </div>
+              <div id="kpi-tryon-val" class="kpi-card__value">--</div>
+              <div id="kpi-tryon-sub" class="kpi-card__sub">内容缓存命中 -- 次 · 约省成本 ¥0.00</div>
+            </article>
+
+            <!-- KPI 3: 累计真实 AI 上游成本 -->
+            <article class="kpi-card" data-kpi="cost">
+              <div class="kpi-card__top">
+                <span class="kpi-card__label">累计真实 AI 上游成本</span>
+                <span class="pill pill--warn">精确到分</span>
+              </div>
+              <div id="kpi-cost-val" class="kpi-card__value">¥0.00</div>
+              <div id="kpi-cost-sub" class="kpi-card__sub">计费账本 -- 笔 · 含试摆 / IP / 对话</div>
+            </article>
+
+            <!-- KPI 4: 平台估算年费 ARR -->
+            <article class="kpi-card" data-kpi="arr">
+              <div class="kpi-card__top">
+                <span class="kpi-card__label">平台估算年费 ARR</span>
+                <span class="pill pill--accent">年付订阅</span>
+              </div>
+              <div id="kpi-arr-val" class="kpi-card__value">¥0</div>
+              <div id="kpi-arr-sub" class="kpi-card__sub">有效付费订阅 -- 家</div>
+            </article>
+
+            <!-- KPI 5: 平台综合毛利率 -->
+            <article class="kpi-card kpi-card--highlight" data-kpi="margin">
+              <div class="kpi-card__top">
+                <span class="kpi-card__label">平台综合毛利率</span>
+                <span id="kpi-margin-badge" class="pill pill--success">健康</span>
+              </div>
+              <div id="kpi-margin-val" class="kpi-card__value">--%</div>
+              <div class="kpi-meter">
+                <div id="kpi-margin-bar" class="kpi-meter__fill" style="width:0%"></div>
+              </div>
+              <div id="kpi-margin-sub" class="kpi-card__sub">估算年化毛利 ¥0.00</div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 租户入驻审核与套餐管理表 -->
+        <section id="sec-tenants" class="ops-section" aria-label="租户入驻审核与套餐管理">
+          <div class="panel">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">租户入驻审核与套餐管理</h2>
+                <p class="section-sub">支持一键审核通过、挂起/恢复展厅、动态变更年付套餐及增发 +200 次 AI 试摆算力加油包</p>
+              </div>
+              <div class="panel__count">
+                当前显示 <strong id="tenants-count">0</strong> 家租户
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <div class="search-box">
+                <svg class="ico"><use href="#ico-search"/></svg>
+                <input
+                  id="tenant-search-input"
+                  type="search"
+                  placeholder="搜索商家名称、slug、城市、产业带或联系电话…"
+                />
+              </div>
+
+              <div class="filter-pills" id="tenant-status-filters" role="group" aria-label="状态筛选">
+                <button type="button" class="chip active" data-status="all">全部状态</button>
+                <button type="button" class="chip" data-status="pending">待审核</button>
+                <button type="button" class="chip" data-status="verified">已认证</button>
+                <button type="button" class="chip" data-status="suspended">已挂起</button>
+              </div>
+
+              <select id="tenant-type-filter" class="select-ctrl" aria-label="按商家角色筛选">
+                <option value="all">全部角色</option>
+                <option value="factory">源头工厂</option>
+                <option value="retailer">零售门店</option>
+                <option value="hybrid">厂店一体</option>
+              </select>
+            </div>
+
+            <div class="table-wrap">
+              <table class="ops-table" id="tenants-table">
+                <thead>
+                  <tr>
+                    <th>商家名称 &amp; Slug</th>
+                    <th>角色与产业带</th>
+                    <th>审核 / 运行状态</th>
+                    <th>套餐档位与年费</th>
+                    <th>试摆配额（已用 / 总额）</th>
+                    <th class="col-actions">运营操作</th>
+                  </tr>
+                </thead>
+                <tbody id="tenants-tbody">
+                  <tr>
+                    <td colspan="6" class="table-empty">正在加载入驻商家列表…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 不可变 AI 算力计费账本审计表 -->
+        <section id="sec-ledger" class="ops-section" aria-label="不可变 AI 算力计费账本审计">
+          <div class="panel">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">不可变 AI 算力计费账本审计（usage_ledger）</h2>
+                <p class="section-sub">按时间倒序记录每笔 <code>tryon_std / avatar_gen / chat_llm</code> 上游供应商、模型与四位小数真实成本</p>
+              </div>
+              <div class="panel__actions">
+                <span class="ledger-summary" id="ledger-page-cost">当前页合计成本：¥0.0000</span>
+                <button id="ledger-export-csv" type="button" class="btn btn--outline btn--sm">
+                  <svg class="ico"><use href="#ico-download"/></svg>
+                  <span>导出 CSV</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <div class="filter-pills" id="ledger-event-filters" role="group" aria-label="计费事件筛选">
+                <button type="button" class="chip active" data-event="all">全部事件</button>
+                <button type="button" class="chip" data-event="tryon">AI 试摆</button>
+                <button type="button" class="chip" data-event="avatar">IP 形象生成</button>
+                <button type="button" class="chip" data-event="chat">对话推理</button>
+              </div>
+
+              <div class="toolbar__right">
+                <select id="ledger-tenant-filter" class="select-ctrl" aria-label="按租户筛选账本">
+                  <option value="all">全部租户</option>
+                </select>
+                <select id="ledger-limit-select" class="select-ctrl" aria-label="拉取条数">
+                  <option value="50" selected>最近 50 笔</option>
+                  <option value="100">最近 100 笔</option>
+                  <option value="200">最近 200 笔</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="ops-table ops-table--compact" id="ledger-table">
+                <thead>
+                  <tr>
+                    <th>记录时间</th>
+                    <th>租户</th>
+                    <th>计费事件</th>
+                    <th>上游供应商 &amp; 模型 ID</th>
+                    <th>用量 / 关联单号</th>
+                    <th class="col-num">真实上游成本</th>
+                    <th class="col-num">扣减配额</th>
+                  </tr>
+                </thead>
+                <tbody id="ledger-tbody">
+                  <tr>
+                    <td colspan="7" class="table-empty">正在加载 AI 算力计费账本…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 确认操作浮窗（替代原生 alert/confirm） -->
+  <div id="ops-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ops-modal-title">
+    <div class="modal-card">
+      <h3 id="ops-modal-title" class="modal-card__title">确认运营操作</h3>
+      <p id="ops-modal-desc" class="modal-card__desc"></p>
+      <div class="modal-card__actions">
+        <button id="ops-modal-cancel" type="button" class="btn btn--outline">取消</button>
+        <button id="ops-modal-confirm" type="button" class="btn btn--primary">确认执行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局轻提示 Toast 容器 -->
+  <div id="ops-toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/ops/js/ops-app.js"></script>
+</body>
+</html>

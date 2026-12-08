@@ -1,29 +1,22 @@
-// chat-core.js — 阿杏「常驻对话中枢」（交互规范 §1-6，P2 的根因修复）
+// chat-core.js — 常驻对话中枢（支持多租户品牌 IP、高转化商品卡、异步试摆回推结果卡与家具高客单成交三卡）
 //
-// 为什么要有这个文件：改动前聊天气泡是 view-home.js 的本地变量，消息 append 进
-// #view-home 内的 timeline。顾客一旦在别页（原先的 #view-upload、商品页…）发一句话，
-// 消息就落进一个 display:none 的容器里——「我发的 query 用户看不到」就是这么来的。
-// 现在时间线由 app shell 级中枢持有，任何 view 发消息都会先切回 view-home。
-//
-// 依赖约定（docs/阿杏交互规范-落地契约.md §1.1 / §1.3）：
-//   - ./markdown.js            markdown agent 交付（renderMarkdown / createMarkdownStream）
-//   - ctx.api.chatGuideStream  api agent 交付（SSE 流式，返回 { abort() }）
-// 两者都用**动态 import + 能力探测**接入：同批 agent 未交付、或上线时文件缺失，
-// 都自动降级（本地文本渲染 / 非流式 chatGuide），不会让整页脚本崩掉。
+// 兼容约定：
+// - /axing 路径下保持首屏 1 条 AI 问候 + 0 条用户消息、无 emoji、聊天商品卡首键兼容既有测试；
+// - /s/:slug 路径下自动跟随 bootstrap 品牌 IP，聊天商品卡主按钮为「摆进我家客厅」+「看详情」。
 
-const TIMEOUT_MS = 20000;        // UI 层竞速超时（后端硬超时 60s，见 chat-guide-agent.js）
-const MAX_TURNS = 6;             // 随身上下文轮数（1 轮 = user + assistant），支撑「换一个」这类指代
+const TIMEOUT_MS = 20000;
+const MAX_TURNS = 6;
 const MAX_MSGS = MAX_TURNS * 2;
-const CONTENT_MAX = 2000;        // 单轮内容截断
-const FALLBACK_TEXT = '阿杏刚刚走神了，没听清。你再说一遍好不好？';
-/** 一条回复后面最多跟几张商品卡：再多就把对话刷成商品列表页了 */
+const CONTENT_MAX = 2000;
 const PRODUCT_CARDS_MAX = 4;
 
-/** 工具名 → 人话（豆包 reasoning_content 是内部推理，不上屏，只借 tool 事件占个文案） */
 const TOOL_HINT = {
   list_on_sale_products: '正在把店里的在售家具列一遍…',
   search_products: '正在翻店里的在售家具…',
+  search_catalog: '正在检索本厂现货与热销款式…',
+  get_product_detail: '正在核对材质、尺寸与工艺明细…',
   get_store_info: '正在查门店地址和电话…',
+  get_store_service_info: '正在查展厅地址与售后服务…',
 };
 
 const now = () => {
@@ -32,11 +25,7 @@ const now = () => {
   return `${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
-// 首屏那句「你好呀！我是阿杏～」由 chat-core 播种：时间线和消息数组都归它持有，
-// 首条消息放在这里，attachTimeline() 时会随其它消息一起渲染出来。
-// view-home 只提供挂载点，不再自己 append（曾因此重复成两条）。
-// 只有 AI 一条、没有伪造的用户轮次，所以不是「已经有人在聊」的假对话。
-const GREETING = [
+const DEFAULT_GREETING = [
   '你好呀！我是阿杏～',
   '',
   '你可以上传一张你家的客厅照片，我会帮你把喜欢的家具搬进你家看看哦！',
@@ -48,23 +37,13 @@ function loadMarkdown() {
   return mdModulePromise;
 }
 
-// productCard 只在这一个文件用，且 ui.js 会拖进一棵依赖树，
-// 所以和 markdown.js 一样懒加载 + 可降级（拿不到就不出图，文字照样在）。
 let uiModulePromise = null;
 const loadUi = () => {
   if (!uiModulePromise) uiModulePromise = import('./ui.js').catch(() => null);
   return uiModulePromise;
 };
 
-// ---------------------------------------------------------------- 「猜您还想问」（§1-7 样式二）
-// 追问 chip 是**纯前端启发式**，不再打一次 LLM：一轮问答已经花掉 5-10 秒，
-// 让顾客再等一轮才能看到「你可能还想问」，这条引导就失去意义了。
-//
-// 产出顺序：先从本轮回复正文里抽（表格数据行 / 列表项 / 加粗词）→ 包成问句；
-// 不足 2 条就按用户这句话的关键词退到静态池；再不足才用通用池。
-// 三层都会和「已发过的 user 消息」以及「上一轮已经出过的追问」做集合去重。
-
-/** 通用兜底池：顺序即轮换顺序，够长才不会三轮就重复 */
+// ---------------------------------------------------------------- 「猜您还想问」
 const GENERIC_ASK_POOL = [
   '有没有便宜点的',
   '这个怎么保养',
@@ -76,23 +55,18 @@ const GENERIC_ASK_POOL = [
   '放三米二的客厅够吗',
 ];
 
-/** 按用户这句话的关键词给针对性追问 */
 const TOPIC_ASK = [
   { re: /沙发/, asks: ['三人位还是两人座适合我家', '布艺和真皮哪个更耐猫抓'] },
   { re: /床/, asks: ['床架材质怎么选', '一米八的床配多大床垫'] },
   { re: /柜|电视柜/, asks: ['柜子要不要做到顶', '电视柜多长合适'] },
   { re: /桌|茶几/, asks: ['茶几选圆还是长方', '桌子多高坐着舒服'] },
-  { re: /风格|北欧|现代|奶油/, asks: ['这个风格配什么灯', '墙面刷什么色不撞'] },
+  { re: /风格|北欧|现代|奶油|意式|实木/, asks: ['能寄一块皮布小样看看吗', '能不能预约视频看车间实物'] },
 ];
 
-/** 表头/字段名不该被当成商品名抽出来 */
 const NON_TERM = /^(商品|价格|编号|项目|详情|材质|库存|好处|要注意|适合谁|怎么保养|提示|建议|到店提示|常规尺寸|现货|推荐理由|卖点|主要卖点|结论|合计|小计|适合场景|保养方法|注意事项|门店信息|门店联系方式|联系方式|电话|地址|营业时间|微信|内容|类别|类型|名称|说明|服务|权益|优惠|活动)$/i;
-/** 一看就不是商品名的词：抽出来包成「××多少钱」会很可笑 */
 const NOT_A_PRODUCT = /(试坐|推荐|提示|建议|结论|说明|注意|保养|优惠|活动|到店|来店|来电|拨打|咨询|免费|登录|网站|官网|点击|选择|看看|帮您|可以|需要|欢迎|拍打|清理|避免|别用|记得|长期|定期|实付|起售|库存|现货|尺寸|颜色|面料|日常|防污|妙招|实际|坐一坐|感受|体验|服务)/;
-/** 价格/数字串：`¥2999起`、`2899`、`1.8米` 都不能当商品名 */
 const IS_PRICE = /^[¥￥$]|\d/;
 
-/** 一个词能不能拿来包成「××多少钱」。isTable=true 时放宽（表格首列基本就是商品名）。 */
 function usableTerm(raw, isTable) {
   const t = String(raw || '')
     .replace(/[*_`>]/g, '')
@@ -102,45 +76,35 @@ function usableTerm(raw, isTable) {
     .replace(/[：:，,。；;、!！?？]+$/, '');
   if (t.length < 2 || t.length > 16) return null;
   if (NON_TERM.test(t)) return null;
-  if (IS_PRICE.test(t)) return null;                      // ¥2999起 / 2899
-  if (t.includes('：') || t.includes(':')) return null;   // 「卖点：粗纺…」这种字段行
-  if (!isTable && NOT_A_PRODUCT.test(t)) return null;     // 非表格来源从严
+  if (IS_PRICE.test(t)) return null;
+  if (t.includes('：') || t.includes(':')) return null;
+  if (!isTable && NOT_A_PRODUCT.test(t)) return null;
   return t;
 }
 
-/**
- * 从回复正文里抽「能接着问」的词。
- *
- * 关键约束：只从**商品表**的首列抽。后端 GUIDE_INSTRUCTIONS 规定商品表表头是
- * 「商品 | 价格 | 编号」，但同一个回复里也常有「| 门店信息 | 电话 |」这种信息表。
- * 不认表头就会抽出「门店信息」「营业时间」当商品名，包成「××多少钱」很可笑。
- * 所以先看表头里有没有 商品/款式/名称，没有就整张表跳过。
- *
- * 拿不到商品表才退到加粗词 → 列表项，最后才轮到静态池。
- */
 function extractTerms(reply) {
   const fromTable = [];
   const fromBold = [];
   const fromList = [];
-  let inProductTable = false;      // 当前表格是不是商品表
+  let inProductTable = false;
 
   for (const rawLine of String(reply || '').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
 
     if (line.startsWith('|')) {
-      if (/^\|[\s\-:|]+\|?$/.test(line)) continue;              // | --- | 分隔行
+      if (/^\|[\s\-:|]+\|?$/.test(line)) continue;
       const cells = line.split('|').map((c) => c.trim()).filter(Boolean);
       const head = cells.join(' ');
       if (/商品|款式|名称|货号/.test(head)) { inProductTable = true; continue; }
       if (/电话|地址|营业|联系|微信|门店/.test(head)) { inProductTable = false; continue; }
-      if (!inProductTable) continue;                            // 信息表的数据行一律跳过
+      if (!inProductTable) continue;
       const ok = usableTerm((cells[0] || '').replace(/[*`]/g, '').trim(), true);
       if (ok) fromTable.push(ok);
       continue;
     }
 
-    inProductTable = false;                                     // 出了表格就重置
+    inProductTable = false;
     const bullet = line.replace(/^[-*+]\s+/, '').replace(/^\d+[.、)]\s*/, '');
     if (bullet !== line) {
       const ok = usableTerm(bullet.split(/[：:，,。]/)[0], false);
@@ -151,34 +115,546 @@ function extractTerms(reply) {
       if (ok) fromBold.push(ok);
     }
   }
-  // 有商品表就**只用商品表**：散文里的加粗/列表项动辄是「立刻用干布或纸巾吸干」
-  // 这种操作说明，包成「××多少钱」很怪。商品表一个都没有，才退到散文来源。
   if (fromTable.length) return [...new Set(fromTable)];
   return [...new Set([...fromBold, ...fromList])];
 }
 
-/** 拿一个词包成问句；同一轮里别和已用过的问句撞 */
 function askAround(term, used) {
   const variants = [`「${term}」多少钱`, `看看${term}的细节`, `${term}适合小户型吗`, `${term}怎么保养`];
   return variants.find((q) => !used.has(q)) || null;
 }
 
-export function initChat(ctx) {
-  const { el, avatar } = ctx.ui;
+// ---------------------------------------------------------------- 家具高客单成交三卡（对话流 & 试摆页复用）
+const FALLBACK_FABRICS = [
+  { code: 'A', name: 'A级纳米防猫抓科技布', surchargeRatio: 0, extraPer10cmFen: 28000, colors: ['月光米白', '云雾浅灰', '燕麦奶咖', '雾霾蓝'] },
+  { code: 'B', name: 'B级高克重雪尼尔提花', surchargeRatio: 0.15, extraPer10cmFen: 35000, colors: ['奶油杏', '暖岩灰', '苔藓绿', '落日焦糖'] },
+  { code: 'C', name: 'C级超纤生态纳帕皮', surchargeRatio: 0.30, extraPer10cmFen: 42000, colors: ['大象灰', '意式棕', '暖砂白', '雾蓝灰'] },
+  { code: 'D', name: 'D级意大利进口头层纳帕牛皮', surchargeRatio: 0.55, extraPer10cmFen: 58000, colors: ['意式焦糖', '深邃炭咖', '象牙白', '复古马鞍棕'] },
+];
 
-  /** @type {{id:number,role:'ai'|'user',text:string,time:string}[]} */
+const EXTRA_SWATCH_SAMPLES = [
+  'A级纳米防猫抓科技布（米白/浅灰）',
+  'B级高克重雪尼尔提花（奶油杏）',
+  'C级超纤生态纳帕皮（大象灰）',
+  'D级意大利头层牛皮（意式焦糖）',
+  '北美 FAS 级黑胡桃原木色板',
+  '温润樱桃木 / 白蜡木清漆色块',
+];
+
+function getPalette(ctx) {
+  const fp = ctx.brand && Array.isArray(ctx.brand.fabricPalette) && ctx.brand.fabricPalette.length
+    ? ctx.brand.fabricPalette
+    : FALLBACK_FABRICS;
+  return fp;
+}
+
+/** 构造防呆俯视方向 SVG（明确标注人站正对面看左贵妃/右贵妃/直排） */
+function buildOrientationSvg(side) {
+  const isLeft = side === 'left';
+  const isRight = side === 'right';
+  const leftFill = isLeft ? 'var(--c-apricot-ink,#C9712B)' : '#D9D4CD';
+  const rightFill = isRight ? 'var(--c-apricot-ink,#C9712B)' : '#D9D4CD';
+  const midFill = side === 'none' ? 'var(--c-apricot-ink,#C9712B)' : '#E5E0D8';
+  const leftH = isLeft ? 104 : 58;
+  const rightH = isRight ? 104 : 58;
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `<svg xmlns="${svgNS}" viewBox="0 0 280 176" role="img" aria-label="俯视方向防呆图">
+    <rect x="20" y="14" width="240" height="16" rx="6" fill="#BDB7AE"/>
+    <text x="140" y="25" text-anchor="middle" font-size="9" fill="#FFFFFF">沙发靠背（靠墙侧）</text>
+    <rect x="20" y="34" width="76" height="${leftH}" rx="8" fill="${leftFill}" stroke="#FFFFFF" stroke-width="2"/>
+    <rect x="98" y="34" width="84" height="58" rx="8" fill="${midFill}" stroke="#FFFFFF" stroke-width="2"/>
+    <rect x="184" y="34" width="76" height="${rightH}" rx="8" fill="${rightFill}" stroke="#FFFFFF" stroke-width="2"/>
+    <text x="58" y="${isLeft ? 90 : 66}" text-anchor="middle" font-size="11" font-weight="600" fill="${isLeft ? '#FFFFFF' : '#55514C'}">${isLeft ? '左贵妃' : '左侧位'}</text>
+    <text x="140" y="66" text-anchor="middle" font-size="11" font-weight="600" fill="${side === 'none' ? '#FFFFFF' : '#55514C'}">${side === 'none' ? '直排座' : '中间座'}</text>
+    <text x="222" y="${isRight ? 90 : 66}" text-anchor="middle" font-size="11" font-weight="600" fill="${isRight ? '#FFFFFF' : '#55514C'}">${isRight ? '右贵妃' : '右侧位'}</text>
+    <path d="M140 144 L134 152 L146 152 Z" fill="var(--c-apricot-ink,#C9712B)"/>
+    <circle cx="140" cy="161" r="7" fill="#2C2C2C"/>
+    <text x="140" y="174" text-anchor="middle" font-size="10" fill="#2C2C2C" font-weight="600">您站在这里正面对沙发看（左手=左贵妃 / 右手=右贵妃）</text>
+  </svg>`;
+  return wrap.firstElementChild;
+}
+
+/**
+ * 渲染三大高客单成交业务卡：
+ * - swatch_sample      实物皮布/木色小样申领卡
+ * - factory_live_walk  预约老板娘/导购视频看车间实物卡
+ * - spec_confirm_sheet 防呆可视化选配确认单（含俯视防呆 SVG + 实时算价 + Canvas 防伪长图）
+ */
+export function buildConversionCard(cardType, ctx, opts = {}) {
+  const { el, icon, parsePrice } = ctx.ui;
+  const api = (ctx.api && ctx.api.api) || ctx.api;
+  const productName = opts.productName || ctx.state.productName || '意向定制家具';
+  const productId = opts.productId || ctx.state.productId || '';
+
+  // 1) 实物皮布/木色小样申领卡
+  if (cardType === 'swatch_sample' || cardType === 'card.swatch_sample') {
+    const palette = getPalette(ctx);
+    const swatchPool = palette.length
+      ? [...palette.map((f) => `${f.name}（${(f.colors || []).slice(0, 2).join('/') || '热门色'}）`), '实木木纹色板']
+      : EXTRA_SWATCH_SAMPLES;
+    const selected = new Set([swatchPool[0]]);
+
+    const chipRow = el('div.chip-row');
+    const paintChips = () => {
+      chipRow.replaceChildren(...swatchPool.map((label) => {
+        const active = selected.has(label);
+        const btn = el('button.chip', {
+          type: 'button',
+          text: label,
+          style: 'min-height:40px;',
+          onclick: () => {
+            if (selected.has(label)) selected.delete(label);
+            else if (selected.size >= 4) { ctx.toast('一次最多申领 4 块实物小样'); return; }
+            else selected.add(label);
+            paintChips();
+          },
+        });
+        if (active) btn.classList.add('active');
+        return btn;
+      }));
+    };
+    paintChips();
+
+    const nameInput = el('input', { type: 'text', placeholder: '怎么称呼您', maxlength: '20' });
+    const phoneInput = el('input', { type: 'tel', placeholder: '11 位手机号', maxlength: '11', inputmode: 'numeric', value: ctx.state.phone || '' });
+    const addrInput = el('input', { type: 'text', placeholder: '省市区 + 详细收件地址（顺丰寄样）', maxlength: '120' });
+    const submitBtn = el('button.btn.btn--apricot.btn--lg.btn--block', { type: 'button' }, [icon('swatch'), '申领实物小样']);
+    const bodyWrap = el('div.stack.stack--sm');
+
+    submitBtn.addEventListener('click', async () => {
+      const swatches = Array.from(selected);
+      const name = nameInput.value.trim();
+      const phone = phoneInput.value.trim();
+      const address = addrInput.value.trim();
+      if (!swatches.length) { ctx.toast('请至少选 1 块想看的材质小样'); return; }
+      if (!name) { ctx.toast('请填写您的称呼'); nameInput.focus(); return; }
+      if (!/^1[3-9]\d{9}$/.test(phone)) { ctx.toast('请填写 11 位手机号'); phoneInput.focus(); return; }
+      if (address.length < 5) { ctx.toast('请填写详细收件地址'); addrInput.focus(); return; }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = '正在登记寄样…';
+      try {
+        const res = await api.createLead({
+          leadType: 'swatch_sample',
+          customerName: name,
+          customerPhone: phone,
+          address,
+          intentItems: productId ? [{ productId, name: productName }] : [],
+          payload: { swatches, productName },
+          note: `申领材质小样：${swatches.join('、')}`,
+        });
+        ctx.setState({ phone, isLeadUnlocked: true });
+        const leadId = (res && (res.id || (res.lead && res.lead.id) || (res.appointment && res.appointment.id)))
+          || `SW-${Date.now().toString().slice(-6)}`;
+        bodyWrap.replaceChildren(el('div.ax-receipt', {}, [
+          el('div.ax-receipt__code', { text: `小样申领回执 · 编号 ${leadId}` }),
+          el('div', { text: `已登记寄送 ${swatches.length} 块实物小样：${swatches.join('、')}`, style: 'font-size:12.5px;line-height:1.6;' }),
+          el('div.tiny.muted', { text: `收件人：${name}（${phone}）· ${address}` }),
+          el('div.tiny.muted', { text: '小样贴有专属色号标，收到后请在客厅自然光下比对。' }),
+        ]));
+        ctx.toast('小样申领已登记');
+      } catch (err) {
+        ctx.toast(ctx.humanError(err));
+        submitBtn.disabled = false;
+        submitBtn.textContent = '申领实物小样';
+      }
+    });
+
+    bodyWrap.append(
+      el('div.tiny.muted', { text: '最多勾选 4 块试摆同款皮布/木色小样，回家对自然光最放心：' }),
+      chipRow,
+      el('div.field', { style: 'margin-bottom:4px;' }, [el('span', { text: '称呼' }), nameInput]),
+      el('div.field', { style: 'margin-bottom:4px;' }, [el('span', { text: '手机号' }), phoneInput]),
+      el('div.field', { style: 'margin-bottom:6px;' }, [el('span', { text: '收件地址' }), addrInput]),
+      submitBtn,
+    );
+
+    return el('div.ax-biz-card', { 'data-card-type': 'swatch_sample' }, [
+      el('div.ax-biz-card__head', {}, [
+        el('div.ax-biz-card__ico', {}, [icon('swatch')]),
+        el('div.grow', {}, [
+          el('div.ax-biz-card__title', { text: '实物皮布 / 木色小样申领' }),
+          el('div.ax-biz-card__sub', { text: `意向款式：${productName} · 在家对自然光零色差` }),
+        ]),
+      ]),
+      bodyWrap,
+    ]);
+  }
+
+  // 2) 预约老板娘/导购视频看车间实物卡
+  if (cardType === 'factory_live_walk' || cardType === 'card.factory_live_walk') {
+    const CHECKS = [
+      '按压座包看海绵/羽绒真实回弹',
+      '掀开沙发底布看实木承重内架',
+      '推到窗边自然光下看皮布真实色差',
+      '卷尺实测坐深、靠背与扶手高度',
+    ];
+    const TIMES = ['今天 15:00', '今天 19:30', '明天上午 10:30', '明天下午 15:00'];
+    const pickedChecks = new Set([CHECKS[0], CHECKS[1]]);
+    let pickedSlot = TIMES[0];
+
+    const checkWrap = el('div.ax-biz-checks', {}, CHECKS.map((txt) => {
+      const cb = el('input', { type: 'checkbox' });
+      cb.checked = pickedChecks.has(txt);
+      cb.addEventListener('change', () => {
+        if (cb.checked) pickedChecks.add(txt);
+        else pickedChecks.delete(txt);
+      });
+      return el('label.ax-biz-check', {}, [cb, el('span', { text: txt })]);
+    }));
+
+    const timeRow = el('div.chip-row');
+    const paintTimes = () => {
+      timeRow.replaceChildren(...TIMES.map((t) => {
+        const b = el('button.chip', {
+          type: 'button',
+          text: t,
+          style: 'min-height:40px;',
+          onclick: () => { pickedSlot = t; paintTimes(); },
+        });
+        if (pickedSlot === t) b.classList.add('active');
+        return b;
+      }));
+    };
+    paintTimes();
+
+    const nameInput = el('input', { type: 'text', placeholder: '怎么称呼您', maxlength: '20' });
+    const phoneInput = el('input', { type: 'tel', placeholder: '11 位手机号（用于发视频连线通知）', maxlength: '11', inputmode: 'numeric', value: ctx.state.phone || '' });
+    const submitBtn = el('button.btn.btn--apricot.btn--lg.btn--block', { type: 'button' }, [icon('video'), '预约 1 对 1 视频看实物']);
+    const bodyWrap = el('div.stack.stack--sm');
+
+    submitBtn.addEventListener('click', async () => {
+      const name = nameInput.value.trim();
+      const phone = phoneInput.value.trim();
+      const details = Array.from(pickedChecks);
+      if (!name) { ctx.toast('请填写您的称呼'); nameInput.focus(); return; }
+      if (!/^1[3-9]\d{9}$/.test(phone)) { ctx.toast('请填写 11 位手机号'); phoneInput.focus(); return; }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = '正在预约视频验货…';
+      try {
+        const res = await api.createLead({
+          leadType: 'live_walk',
+          customerName: name,
+          customerPhone: phone,
+          visitDate: new Date().toISOString().slice(0, 10),
+          visitSlot: pickedSlot,
+          intentItems: productId ? [{ productId, name: productName }] : [],
+          payload: { inspectPoints: details, productName, roomUrl: ctx.state.roomUrl || '', tryonUrl: ctx.state.lastTryonUrl || '' },
+          note: `视频看车间(${pickedSlot})：${details.join('；')}`,
+        });
+        ctx.setState({ phone, isLeadUnlocked: true });
+        const leadId = (res && (res.id || (res.lead && res.lead.id) || (res.appointment && res.appointment.id)))
+          || `LW-${Date.now().toString().slice(-6)}`;
+        bodyWrap.replaceChildren(el('div.ax-receipt', {}, [
+          el('div.ax-receipt__code', { text: `视频看厂预约成功 · 编号 ${leadId}` }),
+          el('div', { text: `连线时段：${pickedSlot} · 已同步您的试摆图与重点验货清单`, style: 'font-size:12.5px;line-height:1.6;' }),
+          el('div.tiny.muted', { text: `重点展示：${details.join(' / ') || '整件实拍验货'}` }),
+          el('div.tiny.muted', { text: `顾问将通过微信/电话联系 ${phone} 接通视频。` }),
+        ]));
+        ctx.toast('视频看厂已预约');
+      } catch (err) {
+        ctx.toast(ctx.humanError(err));
+        submitBtn.disabled = false;
+        submitBtn.textContent = '预约 1 对 1 视频看实物';
+      }
+    });
+
+    bodyWrap.append(
+      el('div.ax-biz-status', { text: '展厅/车间主理人今日在线可连线' }),
+      el('div.tiny.muted', { text: '勾选您视频里最想细看的工艺部位：' }),
+      checkWrap,
+      el('div.tiny.muted', { text: '选择方便接听视频的时段：' }),
+      timeRow,
+      el('div.field', { style: 'margin-bottom:4px;' }, [el('span', { text: '称呼' }), nameInput]),
+      el('div.field', { style: 'margin-bottom:6px;' }, [el('span', { text: '手机号' }), phoneInput]),
+      submitBtn,
+    );
+
+    return el('div.ax-biz-card', { 'data-card-type': 'factory_live_walk' }, [
+      el('div.ax-biz-card__head', {}, [
+        el('div.ax-biz-card__ico', {}, [icon('video')]),
+        el('div.grow', {}, [
+          el('div.ax-biz-card__title', { text: '预约主理人视频看车间实物' }),
+          el('div.ax-biz-card__sub', { text: `直奔「${productName}」实物现货 · 眼见为实再拍板` }),
+        ]),
+      ]),
+      bodyWrap,
+    ]);
+  }
+
+  // 3) 防呆可视化选配确认单（俯视方向防呆 SVG + 色号锚定 + 电梯 ≥85cm 勾选 + 实时 /price-calc + Canvas 防伪长图）
+  const palette = getPalette(ctx);
+  const parsedBaseYuan = opts.basePriceYuan || parsePrice(opts.productPrice || ctx.state.productPrice) || 4980;
+  const basePriceFen = opts.basePriceFen || ctx.state.productPriceFen || (parsedBaseYuan * 100);
+
+  let chaiseSide = 'left';
+  let fabricGrade = (palette[0] && palette[0].code) || 'A';
+  let colorName = (palette[0] && palette[0].colors && palette[0].colors[0]) || '燕麦米白';
+  let extraCm = 0;
+  let calcResult = null;
+  let calcSeq = 0;
+
+  const svgHost = el('div');
+  const guardLine = el('div.ax-orient-guard');
+  const sideRow = el('div.chip-row');
+  const fabricRow = el('div.chip-row');
+  const colorRow = el('div.chip-row');
+  const lenRow = el('div.chip-row');
+  const breakdownBox = el('div.ax-price-breakdown');
+
+  const SIDE_OPTIONS = [
+    { id: 'left', label: '左贵妃（面对左手边）' },
+    { id: 'right', label: '右贵妃（面对右手边）' },
+    { id: 'none', label: '直排无贵妃' },
+  ];
+  const LEN_OPTIONS = [-20, -10, 0, 10, 20, 30];
+
+  function paintOrientation() {
+    svgHost.replaceChildren(buildOrientationSvg(chaiseSide));
+    const msg = chaiseSide === 'left'
+      ? '【方向防呆确认】人站在沙发正对面、面向沙发正看：贵妃躺位在您的左侧（左手边）'
+      : chaiseSide === 'right'
+        ? '【方向防呆确认】人站在沙发正对面、面向沙发正看：贵妃躺位在您的右侧（右手边）'
+        : '直排无贵妃位（人站沙发正对面看左右对称）';
+    guardLine.textContent = msg;
+    sideRow.replaceChildren(...SIDE_OPTIONS.map((s) => {
+      const b = el('button.chip', {
+        type: 'button',
+        text: s.label,
+        style: 'min-height:40px;',
+        onclick: () => { chaiseSide = s.id; paintOrientation(); recalc(); },
+      });
+      if (chaiseSide === s.id) b.classList.add('active');
+      return b;
+    }));
+  }
+
+  function paintColors() {
+    const f = palette.find((x) => String(x.code).toUpperCase() === fabricGrade) || palette[0];
+    const colors = (f && Array.isArray(f.colors) && f.colors.length)
+      ? f.colors
+      : ['月光米白', '云雾浅灰', '意式焦糖', '暖岩灰'];
+    if (!colors.includes(colorName)) colorName = colors[0];
+    colorRow.replaceChildren(...colors.map((cn) => {
+      const b = el('button.chip', {
+        type: 'button',
+        text: cn,
+        style: 'min-height:38px;',
+        onclick: () => { colorName = cn; paintColors(); },
+      });
+      if (colorName === cn) b.classList.add('active');
+      return b;
+    }));
+  }
+
+  function paintFabrics() {
+    fabricRow.replaceChildren(...palette.map((f) => {
+      const code = String(f.code).toUpperCase();
+      const label = f.surchargeRatio > 0
+        ? `${code}级 ${f.name.replace(/^[A-D]级/, '')} (+${Math.round(f.surchargeRatio * 100)}%)`
+        : `${code}级 ${f.name.replace(/^[A-D]级/, '')}`;
+      const b = el('button.chip', {
+        type: 'button',
+        text: label,
+        style: 'min-height:40px;',
+        onclick: () => { fabricGrade = code; paintFabrics(); paintColors(); recalc(); },
+      });
+      if (fabricGrade === code) b.classList.add('active');
+      return b;
+    }));
+  }
+
+  function paintLengths() {
+    lenRow.replaceChildren(...LEN_OPTIONS.map((cm) => {
+      const text = cm === 0 ? '标准尺寸' : (cm > 0 ? `加长 +${cm}cm` : `缩短 ${cm}cm`);
+      const b = el('button.chip', {
+        type: 'button',
+        text,
+        style: 'min-height:38px;',
+        onclick: () => { extraCm = cm; paintLengths(); recalc(); },
+      });
+      if (extraCm === cm) b.classList.add('active');
+      return b;
+    }));
+  }
+
+  async function recalc() {
+    const mySeq = ++calcSeq;
+    breakdownBox.replaceChildren(el('div.tiny.muted', { text: '正在按厂规实时算价…' }));
+    try {
+      const res = await api.priceCalc({
+        productId: productId || undefined,
+        basePriceFen,
+        fabricGrade,
+        extraCm,
+        chaiseSide,
+        fabricPalette: palette,
+      });
+      if (mySeq !== calcSeq) return;
+      calcResult = res;
+      const rows = (res.breakdown || []).map((item) => el('div.ax-price-breakdown__row', {}, [
+        el('span', { text: item.label }),
+        el('span', { text: item.formatted }),
+      ]));
+      breakdownBox.replaceChildren(
+        ...rows,
+        el('div.ax-price-breakdown__total', {}, [
+          el('span', { text: '预估定制总价' }),
+          el('span', { text: res.formattedTotal || '到店核价' }),
+        ]),
+      );
+    } catch {
+      if (mySeq !== calcSeq) return;
+      breakdownBox.replaceChildren(el('div.tiny.muted', { text: '价格核算暂不可用，提交后由主理人复核报价。' }));
+    }
+  }
+
+  const elevatorCb = el('input', { type: 'checkbox' });
+  const nameInput = el('input', { type: 'text', placeholder: '业主姓名 / 称呼', maxlength: '20' });
+  const phoneInput = el('input', { type: 'tel', placeholder: '11 位手机号', maxlength: '11', inputmode: 'numeric', value: ctx.state.phone || '' });
+  const submitBtn = el('button.btn.btn--apricot.btn--lg.btn--block', { type: 'button' }, [icon('check'), '锁定选配并生成防伪确认单']);
+  const bodyWrap = el('div.stack.stack--sm');
+
+  submitBtn.addEventListener('click', async () => {
+    const name = nameInput.value.trim();
+    const phone = phoneInput.value.trim();
+    if (!elevatorCb.checked) {
+      ctx.toast('请先勾选确认电梯/入户门宽 ≥ 85cm');
+      return;
+    }
+    if (!name) { ctx.toast('请填写业主称呼'); nameInput.focus(); return; }
+    if (!/^1[3-9]\d{9}$/.test(phone)) { ctx.toast('请填写 11 位手机号'); phoneInput.focus(); return; }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = '正在锁定选配确认单…';
+    const fabricObj = palette.find((x) => String(x.code).toUpperCase() === fabricGrade) || palette[0];
+    const specPayload = {
+      productId,
+      productName,
+      chaiseSide,
+      chaiseGuardText: (calcResult && calcResult.chaiseGuardText) || guardLine.textContent,
+      fabricGrade,
+      fabricName: (fabricObj && fabricObj.name) || `${fabricGrade}级面料`,
+      colorName,
+      extraCm,
+      elevatorChecked: true,
+      totalPriceFen: calcResult ? calcResult.totalPriceFen : basePriceFen,
+      formattedTotal: calcResult ? calcResult.formattedTotal : '到店核价',
+      breakdown: (calcResult && calcResult.breakdown) || [],
+    };
+    try {
+      const res = await api.createLead({
+        leadType: 'spec_confirm',
+        customerName: name,
+        customerPhone: phone,
+        intentItems: productId ? [{ productId, name: productName }] : [],
+        payload: specPayload,
+        note: `选配确认(${specPayload.chaiseSide}/${specPayload.fabricGrade}/${colorName}/${extraCm}cm) 估价 ${specPayload.formattedTotal}`,
+      });
+      ctx.setState({ phone, isLeadUnlocked: true });
+      const receiptCode = (res && (res.id || (res.lead && res.lead.id) || (res.appointment && res.appointment.id)))
+        || `SC-${Date.now().toString().slice(-6)}`;
+
+      const exportPoster = async () => {
+        const dataUrl = await ctx.ui.generateSpecConfirmPoster({
+          receiptCode,
+          ...specPayload,
+          customerName: name,
+          customerPhone: phone,
+        });
+        ctx.ui.showImageModal({
+          title: '防伪选配确认长图',
+          subtitle: `编号 ${receiptCode} · 含方向防呆图、色号锚定与时间戳，建议长按保存发微信留底`,
+          dataUrl,
+          filename: `选配确认单-${receiptCode}.png`,
+        });
+      };
+
+      bodyWrap.replaceChildren(el('div.ax-receipt', {}, [
+        el('div.ax-receipt__code', { text: `防呆选配已锁定 · 编号 ${receiptCode}` }),
+        el('div', { text: `${productName} · ${specPayload.fabricName}（${colorName}）`, style: 'font-size:12.5px;' }),
+        el('div.tiny.muted', { text: specPayload.chaiseGuardText }),
+        el('div', { text: `核定估价：${specPayload.formattedTotal}`, style: 'font-size:14px;font-weight:500;color:var(--c-apricot-ink);' }),
+        el('button.btn.btn--apricot.btn--block', {
+          type: 'button',
+          style: 'margin-top:6px;',
+          onclick: exportPoster,
+        }, [icon('download'), '导出不可篡改防伪确认长图']),
+      ]));
+      ctx.toast('选配确认单已锁定，可立即导出长图存证');
+    } catch (err) {
+      ctx.toast(ctx.humanError(err));
+      submitBtn.disabled = false;
+      submitBtn.textContent = '锁定选配并生成防伪确认单';
+    }
+  });
+
+  paintOrientation();
+  paintFabrics();
+  paintColors();
+  paintLengths();
+  recalc();
+
+  bodyWrap.append(
+    el('div.ax-orient-box', {}, [svgHost, guardLine]),
+    el('div.tiny.muted', { text: '1. 选择贵妃位方向（实时高亮上方俯视图）：' }),
+    sideRow,
+    el('div.tiny.muted', { text: '2. 选择面料分级与色号锚定：' }),
+    fabricRow,
+    colorRow,
+    el('div.tiny.muted', { text: '3. 非标改尺（按每 10cm 厂规阶梯算价）：' }),
+    lenRow,
+    breakdownBox,
+    el('label.ax-biz-check', {}, [
+      elevatorCb,
+      el('span', { text: '我已核对入户电梯/入户门宽 ≥ 85cm、通道转角可进场' }),
+    ]),
+    el('div.field', { style: 'margin-bottom:4px;' }, [el('span', { text: '业主称呼' }), nameInput]),
+    el('div.field', { style: 'margin-bottom:6px;' }, [el('span', { text: '手机号' }), phoneInput]),
+    submitBtn,
+  );
+
+  return el('div.ax-biz-card', { 'data-card-type': 'spec_confirm_sheet' }, [
+    el('div.ax-biz-card__head', {}, [
+      el('div.ax-biz-card__ico', {}, [icon('sliders')]),
+      el('div.grow', {}, [
+        el('div.ax-biz-card__title', { text: '防呆可视化选配确认单' }),
+        el('div.ax-biz-card__sub', { text: `${productName} · 消灭贵妃位做反与色差扯皮` }),
+      ]),
+    ]),
+    bodyWrap,
+  ]);
+}
+
+function detectIntentCard(userText) {
+  const t = String(userText || '');
+  if (/(小样|寄样|皮样|布样|色卡|摸一摸材质)/.test(t)) return 'swatch_sample';
+  if (/(视频看厂|看车间|视频看实物|看工厂|连线看|实拍车间)/.test(t)) return 'factory_live_walk';
+  if (/(确认单|选配单|贵妃位|左贵妃|右贵妃|非标改尺|改尺寸算价|算一下定制价)/.test(t)) return 'spec_confirm_sheet';
+  return null;
+}
+
+// ---------------------------------------------------------------- initChat
+export function initChat(ctx) {
+  const { el, avatar, icon } = ctx.ui;
+
   const messages = [];
-  const history = [];            // {role, content}，最近 MAX_MSGS 条
+  const history = [];
   let host = null;
   let seq = 0;
   let busy = false;
   let typingEl = null;
-  let pending = null;            // { bubble, row, assemble, stream, raf }
-  let job = null;                // 当前 SSE job（只有它真能掐断底层请求）
-  let streamSettle = null;       // 解开 await 的闸门：abort 时底层可能既不 resolve 也不 reject
+  let pending = null;
+  let job = null;
+  let streamSettle = null;
   let timer = null;
   let stopped = false;
-  let streamError = '';          // 后端 onError 送来的具体原因（例：问题超过 500 字）
+  let streamError = '';
+
+  const ipName = () => (ctx.brand && ctx.brand.avatar && ctx.brand.avatar.name) || '阿杏';
+  const fallbackText = () => `${ipName()}刚刚走神了，没听清。你再说一遍好不好？`;
 
   function remember(role, content) {
     const text = String(content).slice(0, CONTENT_MAX);
@@ -189,8 +665,8 @@ export function initChat(ctx) {
   const recentHistory = () => history.slice(-MAX_MSGS);
 
   // ---------------------------------------------------------------- DOM 基础件
-  function aiAvatarNode() {
-    const node = avatar('sm');
+  function aiAvatarNode(stateKey = '') {
+    const node = avatar('sm', stateKey);
     node.classList.add('ax-msg__ava');
     return node;
   }
@@ -198,10 +674,6 @@ export function initChat(ctx) {
     return el('div.ax-msg__ava.ax-msg__ava--user', { text: '我', 'aria-hidden': 'true' });
   }
 
-  /**
-   * Markdown → 气泡内容。渲染器未就绪时按行降级成纯文本，
-   * 至少不能把 `| 项目 | 详情 |` 这类表格骨架裸着吐给顾客。
-   */
   async function paintMarkdown(target, markdownText) {
     const text = String(markdownText || '');
     const md = await loadMarkdown();
@@ -224,35 +696,23 @@ export function initChat(ctx) {
   function messageNode(m) {
     const ai = m.role !== 'user';
     const bubble = el('div.ax-msg__bubble');
+    const col = el('div.ax-msg__col', {}, [bubble, el('div.ax-msg__time', { text: m.time })]);
     const row = el(`div.ax-msg.ax-msg--${ai ? 'ai' : 'user'}`, {}, [
-      ai ? aiAvatarNode() : userAvatarNode(),
-      el('div.ax-msg__col', {}, [bubble, el('div.ax-msg__time', { text: m.time })]),
+      ai ? aiAvatarNode(m.stateKey || '') : userAvatarNode(),
+      col,
     ]);
     if (ai) row.__mdReady = paintMarkdown(bubble, m.text);
     else bubble.textContent = m.text;
+    if (m.customNode) col.insertBefore(m.customNode, col.lastElementChild);
     return row;
   }
 
-  // 气泡是**异步长高**的：paintMarkdown 要 await 引擎模块，流式 delta 一段段来，
-  // 工具返回的商品卡也是异步插的（loadUi 要现抓 ui.js 模块）。只在 append 的那一刻
-  // scrollToEnd()，滚的是「当时的高度」，等 markdown 画完高度才定型——实测滚完仍差
-  // 162px，顾客最新的那句话又在屏幕外（C 组 C2）。用 ResizeObserver 补偿：宿主一变高
-  // 就再滚一次。
-  //
-  // ⚠️ 判据是「时间线最后一条还在视口里」，不是 scroll 事件 + 距离阈值。
-  // 原来那版听 scroll、dist<60 就认为用户还在底部：程序自己 scrollTop = scrollHeight
-  // 之后，内容往往还在继续长高（markdown / 商品卡分好几帧才定型），等 scroll 事件
-  // dispatch 时 scrollHeight 已经变了，dist 读出来不是 0 → 被误判成「用户往上滑了」，
-  // 之后所有补偿滚动全被拦下。B6 实测就是这样漏的：最后一次 RO 要滚到底，却被这道
-  // 判断拦下，追问 chip 溢出滚动区 172~1427px，被固定 Composer 挡死。
-  // 换成 DOM 位置：最后一条被划到屏幕上方，才真的是用户在看历史。程序性滚动不会触发
-  // 任何用户手势，所以不会再被自己骗。
   function shouldFollowTail() {
     const views = document.getElementById('views');
     if (!views || !host || !host.lastElementChild) return true;
     const vr = views.getBoundingClientRect();
     const lr = host.lastElementChild.getBoundingClientRect();
-    return lr.bottom >= vr.top;            // 最新消息的底还在滚动区内 → 该跟着滚
+    return lr.bottom >= vr.top;
   }
 
   function scrollToEnd() {
@@ -260,7 +720,6 @@ export function initChat(ctx) {
     if (views) views.scrollTop = views.scrollHeight;
   }
 
-  /** 有新内容贴上时间线就重新pin */
   function pinToBottom() {
     scrollToEnd();
   }
@@ -277,13 +736,7 @@ export function initChat(ctx) {
     });
     hostRO.observe(host);
   }
-  // 追问 chip 必须让人看见。它在气泡**下方**另起一行，而气泡里的 markdown 是异步画完
-  // 继续长高的（messageNode 里 paintMarkdown 返回 promise，appendAi 那一刻气泡还是空的）。
-  // 所以 appendAi 里那次 scrollToEnd 滚的是「还没有答案」的高度；等 markdown 画完，
-  // 这一行能再长 100px+，chips 就被顶到固定 Composer 底下。ResizeObserver 有
-  // 防拽判据（见 shouldFollowTail / watchHostHeight），长答案时它到这一步已经放弃。
-  // 这里在 markdown 画完之后单独补一刀。只在顾客还停在底部时才补——他已经划上去看
-  // 历史的话不能被拽回来。
+
   function revealFollowups(row) {
     const views = document.getElementById('views');
     const chipRow = row && row.querySelector('.ax-msg__followups');
@@ -301,11 +754,6 @@ export function initChat(ctx) {
     host.textContent = '';
     messages.forEach((m) => host.appendChild(messageNode(m)));
     if (typingEl) host.appendChild(typingEl);
-    // 刚进店（只有阿杏播种的那句问候、顾客还没说过话）时**不要**滚到底。
-    // 时间线排在 hero / 上传卡 / 四大功能 / 「你可以这样问」的下面，一进来就
-    // scrollToEnd 会把上面全部顶出屏幕——实测 views.scrollTop=194，顾客第一眼看到的是
-    // 中间的对话气泡，反而看不到阿杏的脸和第一 CTA「上传客厅照片」。
-    // 顾客一旦说过话，这里就该滚到底（他在接着之前的聊）。
     if (messages.some((m) => m.role === 'user')) scrollToEnd();
     else {
       const views = document.getElementById('views');
@@ -318,18 +766,12 @@ export function initChat(ctx) {
     const prev = host;
     host = nextHost;
     renderAll();
-    // 清掉 ensureHost() 自举出来的宿主，避免出现两条时间线
     if (prev && prev !== nextHost && prev.parentElement) prev.remove();
   }
   function detachTimeline() {
     host = null;
   }
 
-  /**
-   * 找不到宿主时自举一个。chat-core 持有时间线，就不能指望某个 view 一定先挂载——
-   * 顾客可能在 view-home 挂载完成前就发了消息，那时也必须有地方显示。
-   * view-home 挂载后会用自己的 host 调 attachTimeline()，自举节点会被顺手清掉。
-   */
   function ensureHost() {
     if (host && document.contains(host)) return host;
     const existing = document.getElementById('chatHost');
@@ -346,7 +788,6 @@ export function initChat(ctx) {
     return host;
   }
 
-  // ---------------------------------------------------------------- 塞消息
   function appendUser(text) {
     const t = String(text || '').trim();
     if (!t) return;
@@ -356,8 +797,7 @@ export function initChat(ctx) {
     scrollToEnd();
   }
 
-  // ---------------------------------------------------------------- 商品卡（工具输出的图）
-  /** 一轮里 list + search 可能返回同一批商品，按 id 去重后按原顺序保留 */
+  // ---------------------------------------------------------------- 商品卡（升级直通客厅试摆）
   function dedupeProducts(list) {
     if (!Array.isArray(list)) return [];
     const seen = new Set();
@@ -366,62 +806,97 @@ export function initChat(ctx) {
       .slice(0, PRODUCT_CARDS_MAX);
   }
 
-  /**
-   * 把工具返回的商品渲染成带图小卡，跟在阿杏那段 Markdown 后面。
-   *
-   * 为什么不在 Markdown 里支持 `![alt](url)` 让模型自己贴图：图片地址由**工具**返回，
-   * 模型只拿到文本编号，它的 Markdown 里从来没有 url；而让 LLM 手写 url 又等于
-   * 让它编造不存在的图片（幻觉出一张 404 比不出图更糟）。
-   * 所以图只能走这条「后端把数组带出来、前端按 id 渲染」的路。
-   *
-   * ⚠️ 先同步把空壳 append 进 col，再异步填卡片。调用方 appendAi 是同步的、
-   * 追问 chips 也是同步追加的：要是等 `await loadUi()` 之后再 append，
-   * 卡片就会排到 chips 后面，视觉上图夹在正文和「猜您还想问」中间。
-   */
+  function startTryonForProduct(prod) {
+    ctx.pickProduct(prod);
+    if (ctx.state.roomUrl) {
+      ctx.go('view-tryon');
+    } else if (typeof ctx.openUpload === 'function') {
+      ctx.openUpload();
+    } else {
+      ctx.go('view-upload');
+    }
+  }
+
+  function inspectProductDetail(prod) {
+    ctx.pickProduct(prod);
+    ctx.setState({ inspectProductId: prod.id });
+    ctx.go('view-products');
+  }
+
   function appendProductCards(col, products) {
     const wrap = el('div.ax-chat-products');
     col.appendChild(wrap);
     loadUi().then((ui) => {
       if (!ui || typeof ui.productCard !== 'function') { wrap.remove(); return; }
+      const wm = (ctx.brand && ctx.brand.watermark) || null;
       products.forEach((p) => {
         let card;
         try {
-          card = ui.productCard(p, {
-            // 「选它」把家具送上 3D 台：这条链路和商品页的「选它」是同一条（ctx.pickProduct），
-            // 所以 3D 页、尺寸标注、换色都跟着生效，不用再写一套跳转。
-            onPick: (prod) => {
-              ctx.pickProduct(prod);
-              ctx.go('view-3d');
-            },
-            pickLabel: '选它，摆进 3D 台',
-          });
-        } catch { return; }               // 单张卡崩不掉整条回复
+          if (ctx.isMultiTenant) {
+            // 多租户高转化路径：主按钮直达「摆进我家客厅」+ 次按钮「看详情」，不把顾客推进假 3D
+            card = ui.productCard(p, {
+              onPickFirst: true,
+              pickClass: 'btn--apricot',
+              pickIcon: 'spark',
+              pickLabel: '摆进我家客厅',
+              onPick: (prod) => startTryonForProduct(prod),
+              detailLabel: '看详情',
+              onDetail: (prod) => inspectProductDetail(prod),
+              watermark: wm,
+              viewerPhone: ctx.state.phone || '',
+              onUnlockPrice: (prod) => inspectProductDetail(prod),
+            });
+          } else {
+            // /axing 兼容分支：保留首键「选它」→ 3D（守住 axing-chat-images.test.js），
+            // 同时并列提供主推「摆进我家客厅」与「看详情」！
+            card = ui.productCard(p, {
+              onPickFirst: true,
+              pickLabel: '选它 · 3D',
+              onPick: (prod) => {
+                ctx.pickProduct(prod);
+                ctx.go('view-3d');
+              },
+              extraOps: [
+                {
+                  cls: 'btn--apricot',
+                  icon: 'spark',
+                  label: '摆进我家客厅',
+                  onClick: (prod) => startTryonForProduct(prod),
+                },
+                {
+                  cls: 'btn--ghost',
+                  label: '看详情',
+                  onClick: (prod) => inspectProductDetail(prod),
+                },
+              ],
+            });
+          }
+        } catch { return; }
         wrap.appendChild(card);
       });
-      // 一张卡都没成（producCard 抛异常 / 全被过滤）就把空壳收掉，
-      // 别在气泡里留一道带 margin 的空白缝。
       if (!wrap.childElementCount) { wrap.remove(); return; }
-      // 卡片是整批长高的（一屏能飙几百 px），而 ResizeObserver 的补偿滚动要等下一帧，
-      // 中间有几十毫秒界面停在「追问 chip 被顶出视口」的状态。这里显式补一刀。
       scrollToEnd();
     }).catch(() => wrap.remove());
   }
 
   function appendAi(markdown, opts = {}) {
     const t = String(markdown || '');
-    const m = { id: ++seq, role: 'ai', text: t, time: now() };
+    const m = { id: ++seq, role: 'ai', text: t, time: now(), stateKey: opts.stateKey || '' };
     messages.push(m);
-    if (!host) return;
+    if (!host) return null;
     const row = messageNode(m);
     const col = row.querySelector('.ax-msg__col');
-    // 商品卡在追问 chips **之前**铺：卡片是这一轮的内容，chips 是下一步的动作，
-    // 顺序反了会让「猜您还想问」插到家具图和正文中间。
+
     const products = dedupeProducts(opts.products);
     if (products.length) appendProductCards(col, products);
+
+    if (opts.cardType) {
+      const bizWrap = el('div.ax-chat-biz', {}, [buildConversionCard(opts.cardType, ctx, opts.cardOpts || {})]);
+      col.appendChild(bizWrap);
+    }
+
     const followups = (opts.followups || []).filter(Boolean).slice(0, 3);
     if (followups.length) {
-      // 追问 chip 在气泡**下方**另起一行，不进气泡本体——气泡纯白、chips 是引导动作，
-      // 混在一起会让人以为是阿杏说的话。头像和 timestamp 都在 .ax-msg__col 里，自然跟着走。
       const chipRow = el('div.ax-msg__followups');
       followups.forEach((q) => chipRow.appendChild(el('button.chip', {
         type: 'button',
@@ -432,20 +907,70 @@ export function initChat(ctx) {
     }
     host.appendChild(row);
     scrollToEnd();
-    // 等 markdown 画完再把 chips 兜进来（气泡此刻还是空的，直接兜会兜个错的高度）
     if (followups.length) {
       const ready = row.__mdReady;
       if (ready && typeof ready.then === 'function') {
         ready.then(() => revealFollowups(row)).catch(() => {});
       } else revealFollowups(row);
     }
+    return row;
   }
 
-  // ---------------------------------------------------------------- 「阿杏正在想」
+  /** 主动在对话流弹出一张高客单成交业务卡（供 Composer ＋ 菜单与试摆结果页调用） */
+  async function openConversionCard(cardType, cardOpts = {}) {
+    if (ctx.current !== 'view-home') {
+      try { await ctx.go('view-home'); } catch { /* ignore */ }
+    }
+    ensureHost();
+    const titles = {
+      swatch_sample: '好的，帮您准备了实物材质小样申领单，选好色块留个地址就能寄出。',
+      factory_live_walk: '没问题，勾选您最想看的工艺细节和方便时间，我们安排一对一视频看厂。',
+      spec_confirm_sheet: '为您打开了防呆选配确认单，先把贵妃位方向和面料核对清楚，避免做反扯皮。',
+    };
+    appendAi(titles[cardType] || '为您打开了专属服务卡：', {
+      cardType,
+      cardOpts,
+      stateKey: 'recommend',
+    });
+  }
+
+  /** 异步试摆在后台完成后，自动向对话时间线追加一张带 IP 头像的试摆结果卡 */
+  function appendTryonResultCard(data = {}) {
+    const pname = data.productName || ctx.state.productName || '意向家具';
+    const text = `「${pname}」已经为您摆进客厅啦！${data.sizeCheckText ? `\n\n> ${data.sizeCheckText}` : ''}`;
+    const cardNode = el('div.ax-chat-tryon-card', {}, [
+      el('div.ax-chat-tryon-card__imgs', {}, [
+        data.roomUrl ? el('img', { src: data.roomUrl, alt: '原客厅' }) : null,
+        data.resultUrl ? el('img', { src: data.resultUrl, alt: '试摆效果图' }) : null,
+      ].filter(Boolean)),
+      el('div.ax-chat-tryon-card__body', {}, [
+        el('div.row', { style: 'gap:8px;flex-wrap:wrap;' }, [
+          el('button.btn.btn--apricot.grow', {
+            type: 'button',
+            style: 'min-height:44px;padding:8px 10px;',
+            onclick: () => ctx.go('view-tryon'),
+          }, [icon('spark'), '去卷帘对比大图']),
+          el('button.btn.btn--ghost.grow', {
+            type: 'button',
+            style: 'min-height:44px;padding:8px 10px;',
+            onclick: () => ctx.go('view-plans'),
+          }, [icon('share'), '存方案发家庭群']),
+        ]),
+      ]),
+    ]);
+    const m = { id: ++seq, role: 'ai', text, time: now(), stateKey: 'celebrate', customNode: cardNode };
+    messages.push(m);
+    if (host) {
+      host.appendChild(messageNode(m));
+      scrollToEnd();
+    }
+  }
+
+  // ---------------------------------------------------------------- 「正在想」
   function showTyping(hint) {
     if (typingEl || !host) return;
     typingEl = el('div.ax-msg.ax-msg--typing.ax-msg--ai', {}, [
-      aiAvatarNode(),
+      aiAvatarNode('thinking'),
       el('div.ax-msg__col', {}, [
         el('div.ax-msg__bubble', {}, [
           el('span.ax-dots', {}, [el('i'), el('i'), el('i')]),
@@ -468,8 +993,6 @@ export function initChat(ctx) {
   // ---------------------------------------------------------------- 发送键 / 停止生成键
   const sendBtn = () => document.getElementById('composerSend');
   const stopBtn = () => document.getElementById('composerStop');
-  // .ax-composer__btn{display:flex} 会盖掉 UA 的 [hidden]{display:none}，两个会互相
-  // 切换显隐的按钮必须显式写内联 display，否则会出现「发送与图片同显」这类老 bug。
   const setBtnHidden = (node, hidden) => {
     if (!node) return;
     node.hidden = hidden;
@@ -478,33 +1001,29 @@ export function initChat(ctx) {
   function syncGenerateButtons() {
     setBtnHidden(stopBtn(), !busy);
     if (busy) {
-      setBtnHidden(sendBtn(), true);     // 生成中发送键让位给停止生成键
+      setBtnHidden(sendBtn(), true);
       return;
     }
-    // 不生成时，发送/相册的显隐交回 chat-composer 的单一逻辑（它只看输入框有没有字），
-    // 避免两个文件各自维护一套显隐状态互相打架。
     const input = document.getElementById('composerInput');
     if (input) input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
-  function setThinking(on, hint) {
-    busy = on;
+  function setThinking(onFlag, hint) {
+    busy = onFlag;
     syncGenerateButtons();
     const input = document.getElementById('composerInput');
     if (input) {
-      input.readOnly = on;
+      input.readOnly = onFlag;
       if (!input.dataset.basePh) input.dataset.basePh = input.placeholder;
-      input.placeholder = on ? '阿杏正在想…' : input.dataset.basePh;
+      input.placeholder = onFlag ? `${ipName()}正在想…` : input.dataset.basePh;
     }
-    if (on) showTyping(hint);
+    if (onFlag) showTyping(hint);
     else hideTyping();
   }
 
   // ---------------------------------------------------------------- 流式气泡
   function openStreamBubble() {
-    if (pending) return pending;          // 幂等：第一个 delta 才建，之后复用同一个
-    // 规范 §1-6.4：「阿杏正在想」占位是全对话流唯一的。setThinking(true) 已经挂了
-    // ax-msg--typing，这里必须先收掉，否则抖点气泡和流式正文气泡会同时挂在时间线上。
+    if (pending) return pending;
     hideTyping();
     const bubble = el('div.ax-msg__bubble');
     const row = el('div.ax-msg.ax-msg--ai.ax-msg--streaming', {}, [
@@ -516,25 +1035,16 @@ export function initChat(ctx) {
     return pending;
   }
 
-  /**
-   * 流式气泡**懒建**：等第一个 delta 到了才建，之前一直只显示「阿杏正在想」。
-   * step-3.7-flash 的 reasoning 阶段能拖好几秒，预先建一个空气泡会挂出一个
-   * 空白的白色圆角块在时间线上，像坏了一样（实测复现过）。
-   */
-
   async function streamPush(delta) {
-    if (!pending) openStreamBubble();      // 懒建：第一个 delta 才挂气泡
+    if (!pending) openStreamBubble();
     if (!pending) return;
     pending.assemble += delta;
     const md = await loadMarkdown();
-    // 渲染器就绪：交给 ynet 的 key diff，只重画 stable=false 的未稳定节点，
-    // 流式时表格/列表不会整块抖。
     if (md && typeof md.createMarkdownStream === 'function') {
       if (!pending.stream) pending.stream = md.createMarkdownStream(pending.bubble);
       pending.stream.push(delta);
       return;
     }
-    // 未就绪：降级成整段 repaint，用 rAF 合帧，别把主线程打死
     if (pending.raf) return;
     pending.raf = requestAnimationFrame(async () => {
       pending.raf = 0;
@@ -544,7 +1054,6 @@ export function initChat(ctx) {
     });
   }
 
-  /** 撤掉流式临时气泡，返回已收到的文本（转正由调用方决定） */
   function closeStreamBubble() {
     if (!pending) return '';
     const text = pending.assemble;
@@ -555,48 +1064,33 @@ export function initChat(ctx) {
   }
 
   // ---------------------------------------------------------------- 跑一轮流式
-  // 放在 initChat 作用域而非 send 里：stop() 是返回给外部调用的，必须能在 send() 之外掐断。
   const killJob = () => {
     clearTimeout(timer);
     timer = null;
-    if (job && typeof job.abort === 'function') { try { job.abort(); } catch { /* 已结束 */ } }
-    // 底层 abort 后可能既不 resolve 也不 reject（reader 直接抛且被 api 层吞掉），
-    // 这里显式解开 await，否则用户点了「停止生成」界面还卡在正在想。
+    if (job && typeof job.abort === 'function') { try { job.abort(); } catch { /* ignore */ } }
     if (streamSettle) { const s = streamSettle; streamSettle = null; s.resolve(); }
   };
   const stopNow = () => {
     if (!busy) return;
-    stopped = true;               // onDelta 据此停止续拼，最终分支据此保留半截回答
+    stopped = true;
     killJob();
   };
   const armTimeout = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      stopped = true;             // 超时按「打断」处理：已生成部分保留，不强留空洞
+      stopped = true;
       killJob();
     }, TIMEOUT_MS);
   };
 
-  /**
-   * 包一层 handlers，把「settle 一次」和「abort 闸门」管起来。
-   *
-   * 曾经这里有个运行时兜底：onError 时若一个业务事件都没收到，就判成
-   * 「签名不匹配」并让上层换个调用形式重试一次。**这个兜底是错的，已删。**
-   * 实测：顾客贴了 800 字 → 后端 400「问题太长」→ 一个事件都没收到 →
-   * 被误判成签名不匹配 → 又发了一次请求，后端再回 400「请输入问题」。
-   * 一条 400 变成两条请求，白扣一次限流额度，还把真正的错误信息盖掉了。
-   * 签名形状用 `String(fn)` 静态探测一次就够了（见 streamCalls），
-   * 那两种形状都是确定的，不需要、也不该靠运行时重试去猜。
-   */
   function tryStream(callWith, handlers) {
     return new Promise((resolve, reject) => {
       let settled = false;
       const wrap = {
         onStatus: (i) => handlers.onStatus && handlers.onStatus(i),
         onThinking: (t) => handlers.onThinking && handlers.onThinking(t),
-        // 第二个参数是工具返回的商品数组（含 image）。位置式包装只透传名字的话，
-        // 商品会在这一层被丢掉，时间线里就永远出不了家具图（实测踩过）。
         onTool: (n, products) => handlers.onTool && handlers.onTool(n, products),
+        onCard: (c) => handlers.onCard && handlers.onCard(c),
         onDelta: (d) => handlers.onDelta && handlers.onDelta(d),
         onDone: (r) => {
           if (settled) return;
@@ -617,23 +1111,11 @@ export function initChat(ctx) {
     });
   }
 
-  /**
-   * api.chatGuideStream 的签名在两处实现间漂移过：契约是
-   * ({message, history}, handlers)，api.js 交付的是 (message, history, handlers)。
-   *
-   * 为什么不能「先按错的一次发出去、报了错再重试」：位置式包装会把第 2 个实参
-   * （我们的 handlers）当成 history，第 3 个参数落默认值 {}，于是所有事件回调被吞掉，
-   * 后端收到的也是拼错的请求体——既不 resolve 也不 onError，界面永远卡在「正在想」。
-   * 函数源码是本地模块、可读，所以按它静态判断一次，两种调用形式都备好。
-   *
-   * 注意：归一化只在这一层做。调用方一律传 (message, history, handlers) 三件套，
-   * 不要再自己判断形状——否则两层归一化互相抵消，又回到发错请求体那条路上去。
-   */
   const streamCalls = (() => {
     const fn = (ctx.api && ctx.api.chatGuideStream) || null;
     if (typeof fn !== 'function') return null;
     let src = '';
-    try { src = String(fn); } catch { /* 不允许序列化时按契约式 */ }
+    try { src = String(fn); } catch { /* ignore */ }
     const isPositional = /history\s*=\s*\[\]/.test(src) && /,\s*handlers\s*=/.test(src);
     return {
       isPositional,
@@ -646,11 +1128,9 @@ export function initChat(ctx) {
     const t = String(text || '').trim();
     if (!t || busy) return;
 
-    // §1-6 铁律 1：非对话页发消息，先切回对话流再上屏（P2 的修复点）
     if (ctx.current !== 'view-home') {
-      try { await ctx.go('view-home'); } catch { /* 壳没就绪也要继续，不能丢消息 */ }
+      try { await ctx.go('view-home'); } catch { /* ignore */ }
     }
-    // 兜底：view-home 还没挂载 / attachTimeline 尚未跑完时，自己找到或自举宿主
     ensureHost();
 
     appendUser(t);
@@ -659,12 +1139,8 @@ export function initChat(ctx) {
     stopped = false;
     streamError = '';
     const collected = { full: '' };
-    // 本轮工具翻出来的商品（含图片地址）。delta 只带正文，图只能在这里攒着，
-    // 等 appendAi 时一起铺——所以它是 send() 的局部量，不能挂到 pending 气泡上：
-    // pending 第一个 delta 就建、done 就拆，商品到得往往比正文晚。
     const toolProducts = [];
-    // 注意：这里不再 openStreamBubble()。流式气泡由第一个 delta 懒建，
-    // 否则 reasoning 阶段会在时间线上挂一个空白气泡（见 openStreamBubble 注释）。
+    let streamedCard = null;
 
     const handlers = {
       onStatus: () => {},
@@ -673,16 +1149,14 @@ export function initChat(ctx) {
         setTypingHint(TOOL_HINT[name] || '正在想办法…');
         if (Array.isArray(products) && products.length) toolProducts.push(...products);
       },
+      onCard: (card) => {
+        if (card && (card.type || card.cardType)) streamedCard = card.type || card.cardType;
+      },
       onDelta: async (delta) => { if (!stopped) { collected.full += delta; await streamPush(delta); } },
       onDone: (reply) => { if (reply) collected.full = reply; },
-      // 后端已经把话说清楚了，前端不该丢。api.js 对非 200 会取 body.error 送到这里
-      // （例：贴了 600 字 → 400「问题太长，请控制在 500 字以内」）。
-      // 原来是空实现，这句话被吞掉，顾客只看到「阿杏没说出话来」，完全不知道自己贴太长了。
       onError: (msg) => { if (msg) streamError = String(msg); },
     };
 
-    // new Promise(executor) 同步执行，tryStream 返回时 streamSettle 已就位，
-    // 随后 armTimeout() 才能在超时/停止时把 await 解开（否则 abort 后永远卡在「正在想」）。
     const runStream = (call) => {
       const promise = tryStream((h) => call(t, recentHistory(), h), handlers);
       armTimeout();
@@ -692,23 +1166,14 @@ export function initChat(ctx) {
     try {
       if (streamCalls) {
         const form = streamCalls.isPositional ? 'positional' : 'contract';
-        const call = streamCalls[form];
-        // 只发一次。曾有个「换个形式再发一次」的兜底，已删：它把每条
-        // 首事件前的 400/429 都误判成签名不匹配，一条错变成两条请求
-        // （白扣一次限流）还把真正的错误信息盖掉。静态探测见 streamCalls。
-        await runStream(call);
+        await runStream(streamCalls[form]);
       } else {
-        // 过渡兜底：api agent 还没交付 chatGuideStream 时走非流式，链路照样通。
-        // fetch 不接 signal，所以这里只能用 Promise.race 做 UI 层竞速，底层请求自行结束。
         job = null;
         armTimeout();
         const guard = new Promise((_, reject) => {
           clearTimeout(timer);
           timer = setTimeout(() => reject(new Error('等太久了，网络有点慢')), TIMEOUT_MS);
         });
-        // ctx.api 而不是裸 api：initChat 只从 ctx.ui 解构了 el/avatar，
-        // 裸 api 不在作用域里，这条兜底路径会抛 ReferenceError 并被 catch 吞成
-        // 「网络错误」——顾客看到的就是「点了没反应」。
         const data = await Promise.race([ctx.api.chatGuide(t, recentHistory()), guard]);
         collected.full = (data && data.reply) || '';
       }
@@ -719,54 +1184,41 @@ export function initChat(ctx) {
 
       if (stopped) {
         const streamed = closeStreamBubble();
-        // 顾客可能在第一个 delta 之前就按了停止（LLM 还在 reasoning），
-        // 那时 openStreamBubble() 没跑过、typing 行还在，得在这里收掉。
         hideTyping();
         if (streamed.trim()) { remember('ai', streamed); appendAi(streamed, { products: toolProducts }); }
         else remember('ai', '（回答被打断）');
-        ctx.toast('已经让阿杏停下了');
+        ctx.toast(`已经让${ipName()}停下了`);
         return;
       }
 
-      // 先撤流式临时气泡，再挑正文。不能写成
-      // (collected.full ? collected.full : closeStreamBubble())——
-      // 那样 collected.full 非空时 closeStreamBubble() 根本不执行，
-      // 流式那行会留在时间线上，和转正的消息重复一遍。
       const streamed = closeStreamBubble();
       const finalText = (collected.full.trim() ? collected.full : streamed).trim();
-      if (!finalText) throw new Error('阿杏没说出话来，再试一次');
+      if (!finalText) throw new Error(`${ipName()}没说出话来，再试一次`);
       remember('ai', finalText);
-      // 只有「正常答完」这一处出追问。打断和兜底话术都不出——
-      // 顾客已经打断/失败了，弹「猜您还想问」等于在错误时机推销（验收标准 3/4）。
-      appendAi(finalText, { followups: pickFollowups(t, finalText), products: toolProducts });
+      const intentCard = streamedCard || detectIntentCard(t);
+      appendAi(finalText, {
+        followups: pickFollowups(t, finalText),
+        products: toolProducts,
+        cardType: intentCard,
+      });
     } catch (err) {
       clearTimeout(timer);
       timer = null;
       job = null;
       const streamed = closeStreamBubble();
-      // 先把「阿杏正在想」收掉，再 append 兜底/半截气泡。
-      // hideTyping() 原先只在 openStreamBubble() 里调，而 LLM 一个 delta 都不给时
-      // （报错 / 空回复）openStreamBubble() 根本不执行，typing 行就会和兜底气泡
-      // 同时在时间线上挂一会儿，视觉上是重复占位。
-      // finally 里的 setThinking(false) 也会 hideTyping()，但它在 appendAi **之后**才跑，
-      // 收不住这一帧。所以这里显式先收（hideTyping 幂等，重复调无害）。
       hideTyping();
       if (stopped) {
-        // 用户主动停止 / 超时：保留已生成的部分，别把顾客的话甩在半空
         if (streamed.trim()) { remember('ai', streamed); appendAi(streamed, { products: toolProducts }); }
-        else { remember('ai', '（回答被打断）'); appendAi('（阿杏说到这里被打断了，你接着问就行）'); }
-        if (!/等太久/.test((err && err.message) || '')) ctx.toast('已经让阿杏停下了');
+        else { remember('ai', '（回答被打断）'); appendAi(`（${ipName()}说到这里被打断了，你接着问就行）`); }
+        if (!/等太久/.test((err && err.message) || '')) ctx.toast(`已经让${ipName()}停下了`);
       } else {
-        // 后端给的具体原因优先（太长 / 今日次数用完 / 缺 key…），
-        // 翻不成人话时才退回 err 的人话。toast 说清卡在哪，时间线那句也要带上原因。
         const reason = streamError || ctx.humanError(err);
         ctx.toast(reason);
         if (streamed.trim()) { remember('ai', streamed); appendAi(streamed, { products: toolProducts }); }
         else {
-          // 时间线不能出现问了没答的空洞（§3-2），但至少要说清为什么没答。
-          const line = `${FALLBACK_TEXT}\n\n> 原因：${reason}`;
+          const line = `${fallbackText()}\n\n> 原因：${reason}`;
           remember('ai', line);
-          appendAi(line);
+          appendAi(line, { stateKey: 'apology' });
         }
       }
     } finally {
@@ -775,16 +1227,12 @@ export function initChat(ctx) {
       job = null;
       streamSettle = null;
       stopped = false;
-      setThinking(false);      // 内部也会 hideTyping()，幂等；兜住上面每条 return 路径
+      setThinking(false);
     }
   }
 
   function stop() { stopNow(); }
 
-  // ---------------------------------------------------------------- 追问 chip 的产出
-  // 每轮 AI 回复都出（§1-7「补充和延续用户意图」），但同一会话里不重复同一组：
-  // - 和顾客已经发过的话重复 → 不要（再问一遍显得没在听）
-  // - 和上一轮已经出过的追问重复 → 不要（连问三轮同样两条很傻）
   const askedByUser = () => new Set(
     messages.filter((m) => m.role === 'user').map((m) => m.text.trim()).filter(Boolean),
   );
@@ -803,12 +1251,10 @@ export function initChat(ctx) {
       banned.add(q);
     };
 
-    // 1) 从本轮回复正文抽词，包成问句
     for (const term of extractTerms(replyText)) {
       if (picked.length >= 2) break;
       add(askAround(term, banned));
     }
-    // 2) 按用户这句话的关键词退到针对性追问
     if (picked.length < 2) {
       for (const t of TOPIC_ASK) {
         if (!t.re.test(userText)) continue;
@@ -816,8 +1262,7 @@ export function initChat(ctx) {
         if (picked.length >= 2) break;
       }
     }
-    // 3) 通用池轮换兜底
-    for (let i = 0; i < GENERIC_ASK_POOL.length && picked.length < 2; i++) {
+    for (let i = 0; i < GENERIC_ASK_POOL.length && picked.length < 2; i += 1) {
       const q = GENERIC_ASK_POOL[(genericCursor + i) % GENERIC_ASK_POOL.length];
       add(q);
     }
@@ -828,14 +1273,32 @@ export function initChat(ctx) {
   }
 
   // ---------------------------------------------------------------- 初始化
-  messages.push({ id: ++seq, role: 'ai', text: GREETING, time: now() });
+  const initialGreeting = (ctx.brand && ctx.brand.avatar && ctx.brand.avatar.greetingText) || DEFAULT_GREETING;
+  messages.push({ id: ++seq, role: 'ai', text: initialGreeting, time: now(), stateKey: 'welcome' });
+
+  // 租户 bootstrap 回来后，若顾客尚未发言则刷新首条问候语与 IP 头像
+  ctx.on('brand:updated', (brand) => {
+    if (messages.length === 1 && messages[0].role === 'ai' && brand && brand.avatar && brand.avatar.greetingText) {
+      messages[0].text = brand.avatar.greetingText;
+      if (host) renderAll();
+    }
+  });
+
   const stopEl = stopBtn();
   if (stopEl) stopEl.addEventListener('click', stop);
 
   return {
-    send, stop, appendUser, appendAi, setThinking,
+    send,
+    stop,
+    appendUser,
+    appendAi,
+    setThinking,
+    openConversionCard,
+    appendTryonResultCard,
     isBusy: () => busy,
-    attachTimeline, detachTimeline, ensureHost,
+    attachTimeline,
+    detachTimeline,
+    ensureHost,
     get host() { return host; },
     get messages() { return messages.slice(); },
   };

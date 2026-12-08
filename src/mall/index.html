@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F7F4EF" />
+  <title>公域找厂广场 · 认证源头家具厂与专属 AI 导购严选</title>
+  <link rel="stylesheet" href="/mall/css/mall.css" />
+</head>
+<body>
+  <!-- 内联 SVG 图标集（零外部 CDN 依赖） -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="m-spark" viewBox="0 0 24 24">
+        <path d="M12 3.2 14.1 8.9 19.8 11l-5.7 2.1L12 18.8l-2.1-5.7L4.2 11l5.7-2.1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M18.8 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" fill="currentColor"/>
+      </symbol>
+      <symbol id="m-shield" viewBox="0 0 24 24">
+        <path d="M12 3.2 5 6v5.8c0 4.4 3 8 7 9 4-1 7-4.6 7-9V6l-7-2.8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="m9.2 12.1 2 2 3.8-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="m-pin" viewBox="0 0 24 24">
+        <path d="M12 20.5s6.2-5.4 6.2-10.3a6.2 6.2 0 1 0-12.4 0c0 4.9 6.2 10.3 6.2 10.3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+        <circle cx="12" cy="10.2" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      </symbol>
+      <symbol id="m-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="m-arrow" viewBox="0 0 24 24">
+        <path d="M5 12h14m0 0-5-5m5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="m-verified" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="m8.6 12.2 2.3 2.3 4.6-4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="m-factory" viewBox="0 0 24 24">
+        <path d="M3.5 20V10.5l5.3 3V10.5l5.3 3V6.5h6.4V20h-17z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="m-lock" viewBox="0 0 24 24">
+        <rect x="5" y="10.5" width="14" height="9.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <!-- ==================== 顶部吸顶栏 ==================== -->
+  <header class="mall-header">
+    <div class="mall-container mall-header__inner">
+      <a href="/mall" class="brand-lockup" aria-label="公域找厂广场首页">
+        <span class="brand-lockup__seal">源</span>
+        <div class="brand-lockup__text">
+          <strong>公域找厂广场</strong>
+          <span>认证源头家具厂 · 千厂千面 AI 导购严选</span>
+        </div>
+      </a>
+
+      <div class="mall-header__actions">
+        <a href="/studio" class="btn-entry-cta">
+          <span>🏭 我是家具厂，30 秒免费入驻 →</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== 双域物理隔离声明条 ==================== -->
+  <div class="isolation-bar" role="note">
+    <div class="mall-container isolation-bar__inner">
+      <svg class="ico"><use href="#m-lock"/></svg>
+      <span>
+        <strong>平台公域发现广场（与各厂私域独立展厅 <code>/s/:slug</code> 物理隔离）</strong>：在此按产业带选厂找店；进入任意厂家专属展厅后，100% 白标独立接待，绝无跨店导流与竞品截客。
+      </span>
+    </div>
+  </div>
+
+  <main class="mall-main">
+    <!-- ==================== 首屏 Hero + 平台 AI 找厂匹配助手 ==================== -->
+    <section class="mall-hero">
+      <div class="mall-container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">PUBLIC FACTORY PLAZA · 全国核心家具产业带直连</div>
+          <h1 class="hero-title">
+            找对源头家具厂，<br />
+            <em>先请本厂专属 AI 导购把沙发摆进您家客厅</em>
+          </h1>
+          <p class="hero-lead">
+            汇聚佛山龙江、江西南康、苏州蠡口、河北香河与县域实景体验店。每家认证工厂都拥有独立品牌色调、实拍款库与专属 AI 导购 IP（阿杏、林主编、鲁大匠与更多新入驻品牌形象），不靠盲猜直接看自家实景落位效果。
+          </p>
+
+          <div class="hero-stats" id="mall-stats-strip">
+            <div class="stat-item">
+              <strong id="stat-factory-count">--</strong>
+              <span>认证入驻商家</span>
+            </div>
+            <div class="stat-item">
+              <strong id="stat-belt-count">--</strong>
+              <span>覆盖产业带</span>
+            </div>
+            <div class="stat-item">
+              <strong id="stat-product-count">--</strong>
+              <span>可试摆在售家具</span>
+            </div>
+            <div class="stat-item">
+              <strong>100%</strong>
+              <span>私域展厅物理隔离</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 平台 AI 找厂匹配助手卡片 -->
+        <aside id="mall-matcher-card" class="matcher-card" aria-label="平台 AI 找厂匹配助手">
+          <div class="matcher-card__head">
+            <div class="matcher-card__badge">
+              <svg class="ico"><use href="#m-spark"/></svg>
+              <span>平台 AI 找厂匹配助手</span>
+            </div>
+            <h2>3 秒精准匹配 Top 3 认证源头厂</h2>
+            <p>勾选您的预算、品类与偏好风格，AI 按产业带工艺与实售商品为您精准挑厂</p>
+          </div>
+
+          <form id="matcher-form" class="matcher-form">
+            <div class="matcher-group">
+              <span class="matcher-label">预算区间</span>
+              <div class="pill-group" data-field="budget" role="group" aria-label="预算区间">
+                <button type="button" class="m-chip" data-value="3千以内">3千以内</button>
+                <button type="button" class="m-chip active" data-value="5千-1万">5千-1万</button>
+                <button type="button" class="m-chip" data-value="1万-3万+">1万-3万+</button>
+              </div>
+            </div>
+
+            <div class="matcher-group">
+              <span class="matcher-label">家具品类</span>
+              <div class="pill-group" data-field="category" role="group" aria-label="家具品类">
+                <button type="button" class="m-chip active" data-value="sofa">沙发</button>
+                <button type="button" class="m-chip" data-value="bed">实木床</button>
+                <button type="button" class="m-chip" data-value="table">餐桌</button>
+                <button type="button" class="m-chip" data-value="whole_home">全屋</button>
+              </div>
+            </div>
+
+            <div class="matcher-group">
+              <span class="matcher-label">偏好风格</span>
+              <div class="pill-group" data-field="style" role="group" aria-label="偏好风格">
+                <button type="button" class="m-chip active" data-value="意式极简">意式极简</button>
+                <button type="button" class="m-chip" data-value="北美黑胡桃实木">北美黑胡桃实木</button>
+                <button type="button" class="m-chip" data-value="新中式">新中式</button>
+                <button type="button" class="m-chip" data-value="奶油风">奶油风</button>
+              </div>
+            </div>
+
+            <div class="matcher-group matcher-group--city">
+              <label for="matcher-city-input" class="matcher-label">所在城市</label>
+              <div class="city-input-row">
+                <input
+                  id="matcher-city-input"
+                  type="text"
+                  placeholder="输入城市，如：佛山 / 西安 / 杭州 / 商洛"
+                  autocomplete="address-level2"
+                />
+                <div class="quick-cities" aria-label="热门城市快捷填入">
+                  <button type="button" class="mini-city" data-city="佛山">佛山</button>
+                  <button type="button" class="mini-city" data-city="西安">西安</button>
+                  <button type="button" class="mini-city" data-city="杭州">杭州</button>
+                  <button type="button" class="mini-city" data-city="商洛">商洛</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="matcher-actions">
+              <button id="matcher-submit-btn" type="submit" class="btn-mall btn-mall--primary btn-mall--block">
+                <svg class="ico"><use href="#m-spark"/></svg>
+                <span>智能匹配 Top 3 认证工厂</span>
+              </button>
+            </div>
+          </form>
+        </aside>
+      </div>
+
+      <!-- AI 找厂 Top 3 推荐结果容器 -->
+      <div class="mall-container">
+        <section id="matcher-results-section" class="match-results" hidden aria-live="polite">
+          <div class="match-results__head">
+            <div>
+              <span class="eyebrow eyebrow--accent">AI FACTORY MATCH · 精准推荐</span>
+              <h2 id="matcher-results-title">为您严选的 Top 3 对口认证工厂 / 体验店</h2>
+              <p id="matcher-results-summary" class="match-results__sub"></p>
+            </div>
+            <button id="matcher-clear-btn" type="button" class="btn-mall btn-mall--ghost btn-mall--sm">
+              收起推荐结果
+            </button>
+          </div>
+          <div id="matcher-results-grid" class="match-grid"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ==================== 产业带筛选条 + 搜索栏 + 认证厂家网格 ==================== -->
+    <section class="mall-directory" aria-label="认证源头厂与专属 AI 导购名录">
+      <div class="mall-container">
+        <div class="dir-head">
+          <div>
+            <span class="eyebrow">VERIFIED DIRECTORY · 千厂千面云展厅</span>
+            <h2 class="dir-title">按产业带严选认证工厂与实体体验店</h2>
+          </div>
+          <div class="dir-meta">
+            共展示 <strong id="factory-result-count">0</strong> 家已认证商家
+          </div>
+        </div>
+
+        <!-- 产业带筛选条 + 角色筛选 + 搜索栏 -->
+        <div class="filter-bar">
+          <div class="belt-tabs" id="belt-filter-tabs" role="tablist" aria-label="按家具产业带筛选">
+            <button type="button" class="belt-tab active" data-belt="" role="tab" aria-selected="true">全部</button>
+            <button type="button" class="belt-tab" data-belt="佛山龙江" role="tab" aria-selected="false">佛山龙江</button>
+            <button type="button" class="belt-tab" data-belt="江西南康" role="tab" aria-selected="false">江西南康</button>
+            <button type="button" class="belt-tab" data-belt="苏州蠡口" role="tab" aria-selected="false">苏州蠡口</button>
+            <button type="button" class="belt-tab" data-belt="河北香河" role="tab" aria-selected="false">河北香河</button>
+            <button type="button" class="belt-tab" data-belt="县域体验店" role="tab" aria-selected="false">县域体验店</button>
+          </div>
+
+          <div class="filter-controls">
+            <div class="role-segment" id="role-filter-group" role="group" aria-label="按商家角色筛选">
+              <button type="button" class="role-btn active" data-type="">全部</button>
+              <button type="button" class="role-btn" data-type="factory">源头工厂</button>
+              <button type="button" class="role-btn" data-type="retailer">终端体验店</button>
+            </div>
+
+            <form id="directory-search-form" class="dir-search" role="search">
+              <svg class="ico"><use href="#m-search"/></svg>
+              <input
+                id="directory-search-input"
+                type="search"
+                placeholder="搜厂名、产业带、黑胡桃、意式极简、AI导购名…"
+                aria-label="搜索认证工厂"
+              />
+              <button type="submit" class="dir-search__btn">搜索</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- 认证厂家与专属 IP 展示卡网格 -->
+        <div id="factories-grid" class="factories-grid">
+          <div class="grid-placeholder">正在加载全国认证家具厂与专属 AI 导购形象…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 底部厂家自助入驻引导卡 ==================== -->
+    <section class="mall-onboard-banner">
+      <div class="mall-container">
+        <div class="onboard-card">
+          <div class="onboard-card__copy">
+            <span class="eyebrow eyebrow--light">FOR FACTORIES &amp; SHOWROOMS</span>
+            <h2>让您的家具厂 3 分钟拥有专属 AI 导购 IP 与白标云展厅</h2>
+            <p>
+              免费入驻即可生成品牌专属去萌化/暖绘本 AI 导购、高保真客厅试摆、底价权限保密与「上游厂建库 → 下游百店一键加价换肤」。私域展厅 <code>/s/:slug</code> 100% 物理隔离，绝不帮同行引流。
+            </p>
+          </div>
+          <div class="onboard-card__actions">
+            <a href="/studio" class="btn-mall btn-mall--gold btn-mall--lg">
+              <span>🏭 我是家具厂，30 秒免费入驻 →</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="mall-footer">
+    <div class="mall-container mall-footer__inner">
+      <div class="mall-footer__left">
+        <strong>公域找厂广场</strong>
+        <span>独立公域发现入口 · 严选实景认证工厂 · 各厂私域展厅 <code>/s/:slug</code> 物理隔离运行</span>
+      </div>
+      <div class="mall-footer__links">
+        <a href="/studio">商家入驻工作台 (/studio)</a>
+        <span class="sep">·</span>
+        <a href="/ops">平台运营后台 (/ops)</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="mall-toast-stack" class="mall-toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/mall/js/mall-app.js"></script>
+</body>
+</html>

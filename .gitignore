@@ -98,6 +98,13 @@ data/scenes.json
 docs/pm-critique-*.md
 data/conversations.json
 
+# ---- 多租户平台运行时 SQLite 与租户上传/生成资产（绝不入仓）----
+data/platform.sqlite
+data/platform.sqlite-wal
+data/platform.sqlite-shm
+uploads/tenants/
+
+
 # ---- 产品宣传长图：带真实售价与门店信息，不推公开仓库 ----
 # 这两张（以及日后再丢进来的同类宣传图）印着 ¥2,280~¥5,980 的实价、
 # 门店地址/营业时间，第二张还带真实顾客的「预约到店」记录。
