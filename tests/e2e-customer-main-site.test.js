@@ -79,9 +79,20 @@ test.describe('A · 首页', () => {
     await openHome(page, { errors });
 
     const h1 = (await page.locator('.hero h1').innerText()).replace(/\s+/g, '');
-    expect(h1, 'hero 应是「沙发搬进你家再决定」').toContain('沙发');
-    expect(h1).toContain('搬进你家');
-    expect(h1).toContain('再决定');
+    expect(h1, 'hero 主标应为简洁古文业务价值「未入其室，先见其宜。」').toContain('未入其室');
+    expect(h1).toContain('先见其宜');
+    const heroText = (await page.locator('.hero').innerText()).replace(/\s+/g, '');
+    expect(heroText, 'hero 副注应保留老客一眼看懂的白话阐述「沙发搬进你家再决定」').toContain('沙发');
+    expect(heroText).toContain('搬进你家');
+    expect(heroText).toContain('再决定');
+
+    // 首屏主图：锁定无水印禅意实景图，加载完整且不被带水印旧商品图覆写
+    const heroState = await page.evaluate(() => {
+      const img = document.getElementById('heroImg');
+      return img ? { src: img.getAttribute('src') || '', complete: img.complete, w: img.naturalWidth } : null;
+    });
+    expect(heroState && heroState.w, '首屏主图应加载完整').toBeGreaterThan(0);
+    expect(heroState.src, '首屏主图应为无水印禅意实景图').toContain('hero-zen-living');
 
     // 试摆区家具格：真实图片（加载失败会 onerror 隐藏），至少有 6 款在售商品
     const cards = page.locator('#furnGrid .furn-card');

@@ -2,592 +2,553 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#3a2818">
-<title>银杏家具</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#faf6ef">
+<title>银杏家具 · 未入其室，先见其宜</title>
 <style>
-/* ============================================
-   v4 设计原则：两个色 + 试摆集成主页
-   只用：--coffee（深咖 #3a2818）+ --paper（奶白 #faf6ef）
-   ============================================ */
 :root{
-  --ink:#1a1a1a;
-  --coffee:#3a2818;
-  --paper:#faf6ef;
-  --line:rgba(58,40,24,.15);
+--x:#faf6ef;--st:#f3ede3;--sk:#fdfbf7;--ln:#eae2d6;
+--ip:#231e1a;--w:#3a2818;--wd:#2b1d11;--tw:#66584b;--mu:#75685b;
+--ink:var(--ip);--coffee:var(--w);--paper:var(--x);
+--lh:#ddd4c7;--ls:#b9ab99;--line:var(--lh);
+--seal:#7d4d45;--sd:#684039;--ss:#f2e8e2;
+--sf:"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","FangSong","SimSun",Georgia,serif;
+--sn:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+--rs:2px;--r1:6px;--r2:10px;--r3:14px;--rp:999px;
+--sh1:0 2px 14px rgba(58,40,24,.045);--sh2:0 10px 30px rgba(58,40,24,.10);
+--ez:cubic-bezier(.22,1,.36,1);--df:180ms;--db:280ms;--ds:460ms;
 }
-*{margin:0;padding:0;box-sizing:border-box}
-html{font-size:18px}
-body{
-  font-family:"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif;
-  background:var(--paper);color:var(--ink);
-  font-size:1rem;line-height:1.5;
-  padding-bottom:80px;
-}
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html{font-size:18px;scroll-behavior:smooth;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+body{font-family:var(--sn);background:var(--x);color:var(--ip);font-size:1rem;line-height:1.65;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:999;opacity:.024;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
 a{color:inherit;text-decoration:none}
 button{font-family:inherit;border:none;background:none;cursor:pointer;color:inherit}
-
-/* 顶部窄条导航（v2：紧凑 + 等大按钮） */
-.nav{
-  background:var(--coffee);color:var(--paper);
-  padding:10px 16px;
-  display:flex;justify-content:space-between;align-items:center;
-  position:sticky;top:0;z-index:50;
-}
-.nav-logo{font-size:1.05rem;font-weight:700;letter-spacing:-.02em;flex-shrink:0;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nav-logo small{font-size:.6rem;font-weight:400;opacity:.55;margin-left:4px;letter-spacing:.05em}
-@media(max-width:420px){.nav-logo small{display:none}}
-.nav-actions{display:flex;gap:4px;align-items:center;flex-shrink:0}
-/* 顶栏这几个链是导航级入口（AI 导购 / 联系我们 / 登录），客群是手指粗的县城老人。
-   实测原来只有 23~33px 高，远低于 Apple HIG 的 44px 最小可点区域——axing-ui 的 F1
-   只量 #axing，主站整条漏网。padding 撑到 44px，字号不动，视觉只胖一点点。 */
-.nav-actions a{
-  color:var(--paper);
-  text-align:center;
-  padding:5px 8px;font-size:.78rem;font-weight:600;
-  border:1px solid var(--paper);
-  min-width:0;min-height:44px;
-  display:inline-flex;align-items:center;justify-content:center;
-  white-space:nowrap;
-}
-
-/* Hero */
-.hero{padding:32px 24px 12px}
-.hero h1{
-  font-size:clamp(40px,7.5vw,72px);font-weight:800;line-height:1.1;letter-spacing:-.04em;color:var(--coffee);
-  margin-bottom:14px;
-}
-.hero p{font-size:1rem;color:var(--ink);font-weight:500;max-width:520px;line-height:1.55;margin-bottom:14px}
-
-/* 主推沙发图（用真实商品图） */
-.hero-image{
-  margin:16px 24px;aspect-ratio:16/9;background:var(--coffee);
-  position:relative;overflow:hidden;
-}
-.hero-image img{width:100%;height:100%;object-fit:cover}
-.hero-image .label{
-  position:absolute;bottom:14px;left:14px;
-  background:var(--coffee);color:var(--paper);
-  padding:8px 14px;font-size:.8rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
-}
-
-/* 通用 section */
-.section-tag{font-size:.75rem;font-weight:700;letter-spacing:.25em;text-transform:uppercase;color:var(--coffee);margin-bottom:16px}
-.section-title{font-size:clamp(36px,6vw,56px);font-weight:800;line-height:1.1;letter-spacing:-.03em;color:var(--ink);margin-bottom:32px;max-width:680px}
-
-/* 大读秒计时器 */
-.big-timer{
-  margin-top:18px;padding:20px;background:var(--paper);
-  border:2px solid var(--coffee);border-radius:14px;
-  text-align:center;display:none;
-}
-.big-timer.active{display:block;animation:tick .3s infinite}
-@keyframes tick{0%,100%{transform:scale(1)}50%{transform:scale(1.02)}}
-.big-timer-num{font-size:3rem;font-weight:800;color:var(--coffee);font-family:"Helvetica Neue",sans-serif;letter-spacing:-.02em;line-height:1}
-.big-timer-lbl{font-size:.85rem;color:var(--ink);opacity:.6;margin-top:6px;letter-spacing:.1em}
-
-/* 多结果对比 */
-.result-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
-@media(max-width:480px){.result-grid{grid-template-columns:1fr}}
-.result-cell{border:1.5px solid var(--line);background:var(--paper);overflow:hidden}
-.result-cell img{width:100%;display:block;aspect-ratio:1/1;object-fit:cover}
-.result-cell .lbl{padding:6px 10px;font-size:.7rem;font-weight:700;letter-spacing:.15em;text-transform:uppercase;color:var(--coffee)}
-.result-cell.primary{border-color:var(--coffee);border-width:2.5px}
-.result-cell.primary .lbl::after{content:" · 主推"}
-
-/* ===== AI 试摆（主页集成）===== */
-.tryon{padding:64px 24px;border-top:1px solid var(--line);background:var(--paper)}
-/* 结果区永远在表单下面（不论宽窄屏）：用 flex 列布局，表单在上，结果在下 */
-.tryon-grid{display:flex;flex-direction:column;gap:24px;align-items:stretch;max-width:680px;margin:0 auto}
-.tryon-form{
-  background:#fff;padding:32px;border:1px solid var(--line);
-}
-.tryon-form h3{font-size:1.5rem;font-weight:800;color:var(--coffee);margin-bottom:8px}
-.tryon-form .lead{font-size:.9rem;color:var(--ink);opacity:.65;margin-bottom:24px}
-.field{margin-bottom:18px}
-.field label{
-  display:flex;align-items:baseline;gap:8px;
-  font-size:.85rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--coffee);
-  margin-bottom:8px;
-}
-.field label .req{color:var(--coffee);font-weight:800}
-.field label .hint{font-weight:400;text-transform:none;letter-spacing:0;color:var(--ink);opacity:.55;font-size:.75rem}
-.field input,.field select{
-  width:100%;padding:16px;font-size:1.1rem;
-  background:var(--paper);border:1px solid var(--coffee);
-  color:var(--ink);font-family:inherit;border-radius:0;
-}
-.field input:focus,.field select:focus{outline:none;background:#fff;border-width:2px;padding:15px}
-
-.file-field{
-  border:1.5px dashed var(--coffee);background:var(--paper);
-  padding:32px 20px;text-align:center;cursor:pointer;
-  display:flex;flex-direction:column;align-items:center;gap:10px;
-}
-.file-field:hover{background:#f5ebd9}
-.file-field .icon{font-size:36px}
-.file-field .label{font-size:.95rem;font-weight:600}
-.file-field .hint{font-size:.75rem;opacity:.55}
-.file-field img.preview{width:100%;height:auto;max-height:260px;object-fit:contain;background:var(--paper);border-radius:8px;display:none}
-
-/* 历史照片墙 */
-.history{margin-top:16px;display:none}
-.history.show{display:block}
-.history-title{font-size:.75rem;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--coffee);margin-bottom:10px}
+img{max-width:100%}
+.ico{width:18px;height:18px;flex-shrink:0;display:inline-block;vertical-align:middle}
+.ico-sm{width:15px;height:15px}.ico-lg{width:28px;height:28px}.ico-xl{width:32px;height:32px}
+.tnum{font-variant-numeric:tabular-nums}
+.container,.nav-inner,.catalog-inner,.footer-inner{width:100%;max-width:1200px;margin:0 auto;padding:0 40px}
+.zen-seal{display:inline-flex;align-items:center;justify-content:center;writing-mode:vertical-rl;text-orientation:upright;font-family:var(--sf);font-size:11px;font-weight:600;letter-spacing:.16em;line-height:1.15;color:var(--seal);border:1px solid var(--seal);border-radius:var(--rs);padding:5px 4px 3px;user-select:none;flex-shrink:0}
+.zen-seal--sq{writing-mode:horizontal-tb;width:24px;height:24px;padding:0;letter-spacing:0;font-size:12px;background:var(--seal);color:var(--x);border:none}
+.nav{position:sticky;top:0;z-index:60;background:rgba(250,246,239,.92);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-bottom:1px solid var(--lh)}
+.nav-inner{padding-top:8px;padding-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:16px}
+.nav-logo{display:inline-flex;align-items:center;gap:10px;flex-shrink:0;min-height:44px}
+.nav-brand{font-family:var(--sf);font-size:1.08rem;font-weight:600;letter-spacing:.08em;color:var(--w);white-space:nowrap}
+.nav-meta{font-size:.7rem;color:var(--tw);letter-spacing:.14em;padding-left:10px;border-left:1px solid var(--lh);white-space:nowrap}
+.nav-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.nav-actions a{min-height:44px;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:500;letter-spacing:.04em;color:var(--ip);border-radius:var(--r1);white-space:nowrap;transition:.22s var(--ez)}
+.nav-actions a:hover{color:var(--w);background:var(--st)}
+.nav-actions a.nav-outline{position:relative;border:none;padding:0 14px}
+.nav-actions a.nav-outline::after{content:"";position:absolute;inset:6px 2px;border:1px solid var(--ls);border-radius:var(--r1);pointer-events:none;transition:.22s var(--ez)}
+.nav-actions a.nav-outline:hover{background:transparent}
+.nav-actions a.nav-outline:hover::after{border-color:var(--w);background:rgba(253,251,247,.5)}
+.hero-wrap{padding:64px 0 84px}
+.hero-grid{display:grid;grid-template-columns:5fr 7fr;gap:56px;align-items:end}
+.hero{display:flex;flex-direction:column;align-items:flex-start;padding-bottom:28px}
+.hero-kicker{display:inline-flex;align-items:center;gap:12px;font-size:.72rem;font-weight:500;letter-spacing:.22em;color:var(--tw);margin-bottom:28px}
+.hero-kicker::before{content:"";width:24px;height:1px;background:var(--tw)}
+.hero-headline-row{display:flex;align-items:flex-start;gap:4px;margin-bottom:24px}
+.hero-headline-row .zen-seal{margin-top:.28em;margin-left:-.18em}
+.hero h1{font-family:var(--sf);font-size:clamp(34px,4.3vw,54px);font-weight:600;line-height:1.24;letter-spacing:.08em;color:var(--w)}
+.hero p.hero-lead{font-size:.98rem;color:var(--ip);line-height:1.8;max-width:25em;margin-bottom:34px}
+.hero-cta-row{display:flex;flex-wrap:wrap;gap:12px;width:100%}
+.btn-primary,.btn-secondary{min-height:50px;padding:0 24px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:.88rem;font-weight:500;letter-spacing:.06em;border-radius:var(--r1);transition:.22s var(--ez)}
+.btn-primary{background:var(--w);color:var(--x);border:1px solid var(--w)}
+.btn-primary:hover{background:var(--wd);border-color:var(--wd)}
+.btn-secondary{background:transparent;color:var(--w);border:1px solid var(--ls)}
+.btn-secondary:hover{background:var(--sk);border-color:var(--w)}
+.btn-primary:active,.btn-secondary:active{transform:translateY(1px)}
+.hero-figure{margin:0}
+.hero-image{position:relative;aspect-ratio:16/10;background:var(--st);border:1px solid var(--lh);border-radius:var(--r2);overflow:hidden;box-shadow:var(--sh1)}
+.hero-image img{width:100%;height:100%;object-fit:cover;display:block}
+.hero-caption{margin-top:10px;display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:.72rem;color:var(--mu);letter-spacing:.1em;padding:0 2px}
+.zen-section{padding:92px 0;border-top:1px solid var(--lh)}
+.zen-section--stone{background:var(--st)}
+.section-tag{display:inline-flex;align-items:center;gap:10px;font-size:.72rem;font-weight:500;letter-spacing:.22em;color:var(--tw);margin-bottom:14px}
+.section-tag::before{content:"";width:18px;height:1px;background:var(--tw)}
+.section-title{font-family:var(--sf);font-size:clamp(26px,3vw,38px);font-weight:600;line-height:1.28;letter-spacing:.05em;color:var(--w);margin-bottom:16px}
+.section-lead{font-size:.92rem;color:var(--tw);line-height:1.75;max-width:34em}
+.tryon-layout{display:grid;grid-template-columns:3.8fr 8.2fr;gap:56px;align-items:start}
+.tryon-aside{position:sticky;top:88px}
+.ritual-steps{margin-top:28px;border-top:1px solid var(--lh)}
+.ritual-step{display:grid;grid-template-columns:32px 1fr;gap:12px;padding:16px 0;border-bottom:1px solid var(--lh);align-items:baseline}
+.ritual-step .n{font-family:var(--sf);font-size:.94rem;font-weight:600;color:var(--seal);font-variant-numeric:tabular-nums}
+.ritual-step h3{font-family:var(--sf);font-size:.94rem;font-weight:600;color:var(--w);letter-spacing:.04em;margin-bottom:4px}
+.ritual-step p{font-size:.8rem;color:var(--tw);line-height:1.6}
+.aside-links{margin-top:22px;display:flex;flex-direction:column;gap:4px}
+.aside-links a{min-height:44px;display:inline-flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--lh);font-size:.8rem;color:var(--w);letter-spacing:.03em;transition:.22s var(--ez)}
+.aside-links a:hover{color:var(--sd)}
+.tryon-grid{display:flex;flex-direction:column;gap:24px;align-items:stretch;width:100%}
+.tryon-form{background:var(--sk);border:1px solid var(--lh);border-radius:var(--r3);padding:34px;box-shadow:var(--sh1)}
+.tryon-form-head{padding-bottom:18px;margin-bottom:24px;border-bottom:1px solid var(--lh)}
+.tryon-form h3{font-family:var(--sf);font-size:1.2rem;font-weight:600;letter-spacing:.05em;color:var(--w)}
+.tryon-form .lead{font-size:.82rem;color:var(--tw);margin-top:4px}
+.field{margin-bottom:24px}
+.field label{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:.82rem;font-weight:600;letter-spacing:.06em;color:var(--w);margin-bottom:10px}
+.field label .req{color:var(--seal);font-weight:700;margin-right:3px}
+.field label .hint{font-weight:400;letter-spacing:.02em;color:var(--mu);font-size:.76rem}
+.field input[type="tel"],.field select,.field textarea{width:100%;min-height:48px;padding:12px 16px;font-size:.94rem;background:var(--x);border:1px solid var(--ls);border-radius:var(--r1);color:var(--ip);font-family:inherit;transition:.22s var(--ez)}
+.field input[type="tel"]{font-variant-numeric:tabular-nums}
+.field input[type="tel"]:focus,.field select:focus,.field textarea:focus{outline:none;background:var(--sk);border-color:var(--w);box-shadow:0 0 0 1px var(--w)}
+.field textarea{resize:vertical;margin-top:10px;line-height:1.6}
+.file-field{border:1px dashed var(--ls);background:var(--x);border-radius:var(--r2);padding:26px 20px;text-align:center;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:132px;transition:.22s var(--ez)}
+.file-field:hover{border-color:var(--w);background:var(--st)}
+.file-field .icon{color:var(--w);display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%;background:var(--sk);border:1px solid var(--lh)}
+.file-field .label{font-size:.9rem;font-weight:500;color:var(--w)}
+.file-field .hint{font-size:.76rem;color:var(--mu)}
+.file-field img.preview{width:100%;height:auto;max-height:260px;object-fit:contain;background:var(--st);border-radius:var(--r1);border:1px solid var(--lh);display:none;margin-top:6px}
+.history{margin-top:14px;display:none}.history.show{display:block}
+.history-title{font-size:.74rem;font-weight:500;letter-spacing:.14em;color:var(--tw);margin-bottom:8px}
 .history-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.history-item{
-  aspect-ratio:1/1;background:var(--paper);cursor:pointer;overflow:hidden;
-  border:1.5px solid transparent;position:relative;
-}
+.history-item{aspect-ratio:1/1;background:var(--st);cursor:pointer;overflow:hidden;border-radius:var(--r1);border:1.5px solid var(--lh);position:relative}
 .history-item img{width:100%;height:100%;object-fit:cover;display:block}
-.history-item:hover{border-color:var(--coffee)}
-.history-item.selected{border-color:var(--coffee);border-width:2.5px}
-.history-item.selected::after{
-  content:"✓";position:absolute;top:4px;right:6px;
-  color:var(--paper);background:var(--coffee);
-  width:18px;height:18px;border-radius:50%;
-  display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;
-}
-
-/* 产品网格（图片作卡片） */
-.furn-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:16px}
-@media(max-width:720px){.furn-grid{grid-template-columns:1fr 1fr}}
-.furn-card{background:#fff;border:1px solid var(--line);cursor:pointer;transition:transform .15s}
-.furn-card:hover{transform:translateY(-2px)}
-.furn-card.active{outline:2.5px solid var(--coffee)}
-.furn-img{aspect-ratio:1/1;background:var(--coffee);overflow:hidden}
-.furn-img img{width:100%;height:100%;object-fit:cover}
-.furn-meta{padding:12px}
-.furn-meta h4{font-size:.95rem;font-weight:700;line-height:1.15}
-.furn-meta .cat{font-size:.65rem;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--coffee);margin-top:4px}
-
-/* 生成按钮 */
-.submit-btn{
-  width:100%;padding:20px;font-size:1.1rem;font-weight:800;
-  background:var(--coffee);color:var(--paper);
-  letter-spacing:.08em;text-transform:uppercase;
-  margin-top:8px;cursor:pointer;
-}
-.submit-btn:disabled{opacity:.5;cursor:not-allowed}
-.submit-btn .eta{font-weight:400;font-size:.85rem;text-transform:none;letter-spacing:0;opacity:.7;margin-left:8px}
-
-/* 结果区（现在永远在表单下方，限制 max-height 避免页面过长） */
-.tryon-result{
-  background:var(--coffee);color:var(--paper);
-  padding:24px;min-height:240px;
-  display:flex;flex-direction:column;gap:16px;
-}
-.tryon-result .state{text-align:center;padding:32px 20px}
-.tryon-result .spinner{
-  display:inline-block;width:48px;height:48px;border:3px solid var(--paper);border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite;margin-bottom:16px
-}
+.history-item:hover,.history-item.selected{border-color:var(--w)}
+.history-item.selected{border-width:2px}
+.history-item.selected::after{content:"选";position:absolute;top:4px;right:4px;width:20px;height:20px;border-radius:var(--rs);background:var(--seal);color:var(--x);font-family:var(--sf);font-size:11px;display:flex;align-items:center;justify-content:center}
+.default-room-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;margin-top:10px;padding:10px 16px;background:var(--sk);color:var(--w);border:1px solid var(--ls);border-radius:var(--r1);font-size:.84rem;font-weight:500;letter-spacing:.03em;transition:.22s var(--ez)}
+.default-room-btn:hover{background:var(--st);border-color:var(--w)}
+.default-room-btn.active{background:var(--ln);border-color:var(--w);box-shadow:inset 0 0 0 1px var(--w)}
+.default-room-btn[disabled]{opacity:.62;cursor:not-allowed;border-style:dashed}
+.cat-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 14px}
+.cat-tab{min-height:44px;padding:0 18px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--ls);border-radius:var(--rp);background:transparent;color:var(--tw);font-size:.84rem;font-weight:500;letter-spacing:.04em;transition:.22s var(--ez)}
+.cat-tab:hover{border-color:var(--w);color:var(--w)}
+.cat-tab.active{background:var(--w);border-color:var(--w);color:var(--x)}
+.furn-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.furn-card{background:var(--x);border:1px solid var(--lh);border-radius:var(--r2);overflow:hidden;cursor:pointer;position:relative;min-height:44px;transition:.22s var(--ez)}
+.furn-card:hover{border-color:var(--ls);transform:translateY(-2px);box-shadow:var(--sh1)}
+.furn-card.active{border-color:var(--w);box-shadow:0 0 0 1px var(--w)}
+.furn-card.active::after{content:"已选";position:absolute;top:8px;right:8px;background:var(--seal);color:var(--x);font-family:var(--sf);font-size:11px;letter-spacing:.08em;padding:2px 7px;border-radius:var(--rs)}
+.furn-img{aspect-ratio:4/3;background:var(--st);overflow:hidden}
+.furn-img img{width:100%;height:100%;object-fit:cover;display:block;transition:.22s var(--ez)}
+.furn-card:hover .furn-img img{transform:scale(1.03)}
+.furn-meta{padding:10px 12px 12px}
+.furn-meta .cat{font-size:.72rem;font-weight:500;letter-spacing:.1em;color:var(--mu);margin-bottom:3px}
+.furn-meta h4{font-size:.84rem;font-weight:600;color:var(--ip);line-height:1.35}
+.submit-btn{width:100%;min-height:54px;padding:14px 20px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:.96rem;font-weight:600;letter-spacing:.1em;background:var(--w);color:var(--x);border-radius:var(--r1);margin-top:4px;transition:.22s var(--ez)}
+.submit-btn:hover{background:var(--wd)}
+.submit-btn:disabled{opacity:.56;cursor:not-allowed}
+.submit-btn .eta{font-weight:400;font-size:.8rem;letter-spacing:.02em;color:var(--ln);font-variant-numeric:tabular-nums}
+.big-timer{margin-top:16px;padding:20px;background:var(--x);border:1px solid var(--ls);border-radius:var(--r2);text-align:center;display:none}
+.big-timer.active{display:block}
+.big-timer-num{font-family:var(--sf);font-size:2.5rem;font-weight:600;color:var(--w);font-variant-numeric:tabular-nums;line-height:1.05}
+.big-timer-lbl{font-size:.78rem;color:var(--tw);margin-top:6px;letter-spacing:.12em}
+.big-timer-bar{margin:12px auto 0;width:120px;height:2px;background:var(--lh);overflow:hidden;border-radius:1px}
+.big-timer-bar::after{content:"";display:block;width:45%;height:100%;background:var(--w);animation:zenSlide 1.8s var(--ez) infinite}
+@keyframes zenSlide{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+.tryon-result{background:var(--st);border:1px solid var(--lh);border-radius:var(--r3);padding:24px;min-height:220px;display:flex;flex-direction:column;gap:16px}
+.tryon-result .state{background:var(--sk);border:1px solid var(--lh);border-radius:var(--r2);text-align:center;padding:34px 22px;color:var(--ip)}
+.tryon-result .state-ico{color:var(--tw);margin-bottom:12px;display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:50%;background:var(--x);border:1px solid var(--lh)}
+.tryon-result .spinner{display:inline-block;width:38px;height:38px;border:2px solid var(--lh);border-top-color:var(--w);border-radius:50%;animation:spin .9s linear infinite;margin-bottom:14px}
 @keyframes spin{to{transform:rotate(360deg)}}
-.tryon-result .state-title{font-size:1.15rem;font-weight:700}
-.tryon-result .state-time{font-size:.85rem;opacity:.6;margin-top:6px}
-.tryon-result .preview-img{width:100%;display:block;background:var(--paper)}
-.tryon-result .meta{padding-top:8px;border-top:1px solid rgba(255,255,255,.15);font-size:.85rem;line-height:1.5}
-.tryon-result .meta strong{display:block;font-size:.7rem;letter-spacing:.2em;text-transform:uppercase;opacity:.6;margin-bottom:6px}
-.tryon-result .actions{display:flex;gap:8px;flex-wrap:wrap}
-.tryon-result .actions button,.tryon-result .actions a{
-  flex:1;padding:12px;background:var(--paper);color:var(--coffee);
-  font-size:.85rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;cursor:pointer;text-align:center;
-}
-.tryon-result .actions a{text-decoration:none;display:flex;align-items:center;justify-content:center}
-.tryon-result .actions .ghost{background:transparent;color:var(--paper);border:1px solid var(--paper)}
-
-/* 三步流程 */
-.steps{padding:48px 24px;border-top:1px solid var(--line)}
-.steps-grid{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--coffee)}
-@media(max-width:720px){.steps-grid{grid-template-columns:1fr}}
-.step{padding:28px 20px 24px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
-.step:last-child{border-right:none}
-.step .n{font-size:2.5rem;font-weight:800;color:var(--coffee);margin-bottom:16px;line-height:1;letter-spacing:-.03em}
-.step h3{font-size:1.15rem;font-weight:700;margin-bottom:8px;letter-spacing:-.01em}
-.step p{font-size:.9rem;color:var(--ink);line-height:1.5;opacity:.75}
-
-/* 商品目录 */
-.catalog{padding:64px 24px;border-top:1px solid var(--line)}
-.products{display:grid;grid-template-columns:repeat(3,1fr);gap:32px}
-@media(max-width:880px){.products{grid-template-columns:1fr 1fr}}
-@media(max-width:520px){.products{grid-template-columns:1fr}}
-.product-image{aspect-ratio:1/1;overflow:hidden;background:var(--coffee)}
-.product-image img{width:100%;height:100%;object-fit:cover}
-.product-meta{padding:20px 0 0;display:flex;justify-content:space-between;align-items:baseline}
-.product-meta h4{font-size:1rem;font-weight:700;letter-spacing:-.01em}
-.product-meta .price{font-size:.95rem;font-weight:600;color:var(--coffee)}
-.product-sell{font-size:.78rem;color:#6b5d4f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:6px}
-/* v3 品类板块卡片：详情链接 + 搬回家按钮 */
+.tryon-result .state-title{font-family:var(--sf);font-size:1.06rem;font-weight:600;color:var(--w);letter-spacing:.04em}
+.tryon-result .state-time{font-size:.82rem;color:var(--tw);margin-top:6px;line-height:1.6}
+.tryon-result .preview-img{width:100%;display:block;border-radius:var(--r2);border:1px solid var(--lh);background:var(--sk)}
+.tryon-result .meta{padding-top:12px;border-top:1px solid var(--lh);font-size:.84rem;color:var(--ip);line-height:1.6}
+.tryon-result .meta strong{display:block;font-size:.72rem;letter-spacing:.14em;color:var(--tw);margin-bottom:4px}
+.tryon-result .actions{display:flex;gap:10px;flex-wrap:wrap}
+.tryon-result .actions button,.tryon-result .actions a{flex:1;min-width:120px;min-height:48px;padding:10px 16px;border-radius:var(--r1);background:var(--w);color:var(--x);border:1px solid var(--w);font-size:.84rem;font-weight:500;letter-spacing:.05em;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.tryon-result .actions .ghost{background:var(--sk);color:var(--w);border-color:var(--ls)}
+.demo-banner{border-radius:var(--r1);padding:10px 14px;font-size:.82rem;font-weight:500;line-height:1.55}
+.demo-banner--good{background:var(--ln);border:1px solid var(--ls);color:var(--w)}
+.demo-banner--warn{background:var(--ss);border:1px solid var(--seal);color:var(--sd)}
+.fail-dial-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;margin-top:18px;min-height:52px;padding:12px 26px;border-radius:var(--r1);background:var(--w);color:var(--x);font-size:.94rem;font-weight:600;letter-spacing:.04em}
+.fail-dial-btn:hover{background:var(--wd)}
+.showrooms-head{margin-bottom:40px}
+.showrooms-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}
+.showroom-card{background:var(--sk);border:1px solid var(--lh);border-radius:var(--r2);padding:26px 24px;display:flex;flex-direction:column;justify-content:space-between;gap:20px;transition:.22s var(--ez)}
+.showroom-card:hover{border-color:var(--w);transform:translateY(-3px);box-shadow:var(--sh1)}
+.showroom-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px}
+.showroom-type{font-size:.72rem;letter-spacing:.14em;color:var(--tw)}
+.showroom-pass{font-size:.7rem;padding:2px 8px;border-radius:var(--rs);background:var(--ln);color:var(--w);font-variant-numeric:tabular-nums}
+.showroom-card h3{font-family:var(--sf);font-size:1.16rem;font-weight:600;color:var(--w);letter-spacing:.04em;margin-bottom:10px}
+.showroom-card p{font-size:.84rem;color:var(--tw);line-height:1.72}
+.showroom-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
+.showroom-tags span{font-size:.72rem;color:var(--mu);border:1px solid var(--lh);border-radius:var(--rp);padding:3px 10px;background:var(--x)}
+.showroom-foot{display:flex;justify-content:space-between;align-items:center;padding-top:16px;border-top:1px solid var(--lh);font-size:.8rem;font-weight:500;color:var(--w);letter-spacing:.04em}
+.showrooms-bar{margin-top:26px;padding:18px 24px;background:var(--sk);border:1px solid var(--lh);border-radius:var(--r2);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
+.showrooms-bar-copy{font-size:.84rem;color:var(--tw)}
+.showrooms-bar-copy strong{color:var(--w);font-weight:600}
+.showrooms-bar-links{display:flex;flex-wrap:wrap;gap:10px}
+.showrooms-bar-links a{min-height:44px;padding:0 16px;display:inline-flex;align-items:center;gap:6px;font-size:.8rem;font-weight:500;border-radius:var(--r1);border:1px solid var(--ls);color:var(--w);transition:.22s var(--ez)}
+.showrooms-bar-links a:hover{background:var(--st);border-color:var(--w)}
+.catalog{padding:84px 0;border-top:1px solid var(--lh)}
+.products{display:grid;grid-template-columns:repeat(3,1fr);gap:40px 28px;margin-top:34px}
 .product{display:flex;flex-direction:column}
-.product-link{display:block;text-decoration:none;color:inherit}
-.take-home-btn{margin-top:14px;padding:14px 16px;border:1.5px solid var(--coffee);background:var(--coffee);color:var(--paper);font-weight:800;font-size:.95rem;letter-spacing:.02em;cursor:pointer;border-radius:2px}
-.take-home-btn:hover{background:var(--paper);color:var(--coffee)}
-/* v3 试摆品类 tab（全部 / 沙发 / 卧室） */
-.cat-tabs{display:flex;flex-wrap:wrap;gap:10px;margin:4px 0 14px}
-.cat-tab{padding:10px 18px;border:1.5px solid var(--coffee);background:transparent;color:var(--coffee);font-weight:700;font-size:1rem;cursor:pointer;border-radius:999px}
-.cat-tab.active{background:var(--coffee);color:var(--paper)}
-.product-cat{font-size:.7rem;font-weight:700;letter-spacing:.2em;color:var(--coffee);text-transform:uppercase;margin-top:4px}
-
-/* 联系 */
-.contact{padding:64px 24px;border-top:1px solid var(--line)}
-.contact-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
-@media(max-width:720px){.contact-grid{grid-template-columns:1fr 1fr}}
-.contact-item{padding:0 0 20px;border-bottom:1px solid var(--line)}
-.contact-item .label{font-size:.7rem;font-weight:700;letter-spacing:.25em;text-transform:uppercase;color:var(--coffee);margin-bottom:8px}
-.contact-item .value{font-size:1.05rem;font-weight:600;line-height:1.45}
-.contact-item a{border-bottom:1px solid var(--coffee)}
-
-/* 底部 5 项图标导航（仿平台型 UI） */
-.tabbar{
-  position:fixed;bottom:0;left:0;right:0;
-  background:#fff;border-top:1px solid var(--line);
-  display:grid;grid-template-columns:repeat(5,1fr);
-  z-index:100;padding:6px 4px env(safe-area-inset-bottom,6px);
-}
-.tabbar a{
-  display:flex;flex-direction:column;align-items:center;justify-content:center;
-  gap:2px;padding:8px 0;color:var(--ink);opacity:.7;font-size:.7rem;font-weight:600;
-}
-.tabbar a.active{color:var(--coffee);opacity:1}
-.tabbar a .ico{font-size:1.3rem;line-height:1}
-.tabbar a.cta{background:var(--coffee);color:var(--paper);margin:4px 6px;border-radius:12px;padding:8px 0;opacity:1}
-.tabbar a.cta .ico{font-size:1.2rem}
-
-/* 默认图体验按钮（放在 file-field 下方）*/
-.default-room-btn{
-  display:flex;align-items:center;justify-content:center;gap:8px;
-  width:100%;margin-top:10px;padding:14px;
-  background:transparent;color:var(--coffee);
-  border:1.5px dashed var(--coffee);
-  font-size:.95rem;font-weight:600;cursor:pointer;
-  letter-spacing:.03em;
-  transition:all .15s;
-}
-.default-room-btn:hover{background:var(--paper);border-style:solid}
-.default-room-btn.active{background:var(--paper);border-style:solid;border-width:2px;padding:13px}
-/* 品类没有默认房间图时（如卧室图素材未到位）：按钮禁用 + 引导上传，主路径不受影响 */
-.default-room-btn[disabled]{opacity:.55;cursor:not-allowed;border-style:dotted}
-
-/* 整屋搭配升级版入口（主页） */
-.upgrade-banner{
-  display:block;
-  background:var(--coffee);color:var(--paper);
-  padding:22px 24px;
-  margin-bottom:14px;
-  text-decoration:none;
-  border:1.5px solid var(--coffee);
-  transition:transform .15s;
-}
-.upgrade-banner:hover{transform:translateY(-2px)}
-.upgrade-banner:active{transform:translateY(0)}
-.upgrade-tag{
-  display:inline-block;
-  font-size:.65rem;font-weight:700;letter-spacing:.2em;text-transform:uppercase;
-  background:var(--paper);color:var(--coffee);
-  padding:4px 10px;margin-bottom:10px;
-}
-.upgrade-title{
-  font-size:1.25rem;font-weight:800;line-height:1.2;margin-bottom:6px;
-  letter-spacing:-.01em;
-}
-.upgrade-desc{
-  font-size:.88rem;opacity:.85;line-height:1.5;margin-bottom:12px;
-}
-.upgrade-cta{
-  font-size:.85rem;font-weight:700;letter-spacing:.05em;
-  display:inline-block;
-  border-bottom:1.5px solid var(--paper);
-  padding-bottom:2px;
-}
-
-/* 更多功能入口（AI 试摆 / AI 导购 / 整屋搭配 · 放在页面最底部） */
-.more-features{padding:64px 24px;border-top:1px solid var(--line)}
-.more-grid{display:flex;flex-direction:column;gap:14px;max-width:680px;margin:0 auto}
-.more-grid .upgrade-banner{margin-bottom:0}
-
-/* ===== AI 语音导购（悬浮按钮 + 面板） ===== */
-.voice-fab{
-  position:fixed;right:16px;bottom:calc(72px + env(safe-area-inset-bottom,6px));
-  z-index:110;
-  width:60px;height:60px;border-radius:50%;
-  background:var(--coffee);color:var(--paper);
-  font-size:1.5rem;line-height:1;
-  box-shadow:0 6px 18px rgba(58,40,24,.35);
-  display:flex;align-items:center;justify-content:center;
-}
-.voice-fab:active{transform:scale(.94)}
-.voice-panel{
-  position:fixed;inset:0;z-index:200;
-  background:rgba(26,26,26,.45);
-  display:none;align-items:flex-end;
-}
+.product-link{display:block;min-height:44px}
+.product-image{aspect-ratio:4/3;overflow:hidden;background:var(--st);border:1px solid var(--lh);border-radius:var(--r2)}
+.product-image img{width:100%;height:100%;object-fit:cover;display:block;transition:.22s var(--ez)}
+.product-link:hover .product-image img{transform:scale(1.03)}
+.product-meta{padding:16px 2px 0;display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.product-meta h4{font-family:var(--sf);font-size:1rem;font-weight:600;letter-spacing:.03em;color:var(--ip)}
+.product-meta .price{font-size:.9rem;font-weight:600;color:var(--w);font-variant-numeric:tabular-nums;white-space:nowrap}
+.product-sell{font-size:.78rem;color:var(--tw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:6px;padding:0 2px}
+.take-home-btn{margin-top:14px;min-height:48px;padding:10px 16px;border:1px solid var(--ls);border-radius:var(--r1);background:var(--sk);color:var(--w);font-weight:500;font-size:.84rem;letter-spacing:.04em;display:inline-flex;align-items:center;justify-content:center;transition:.22s var(--ez)}
+.take-home-btn:hover{background:var(--w);border-color:var(--w);color:var(--x)}
+.philosophy-grid{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--w);margin-top:34px}
+.philosophy-item{padding:30px 28px 26px 0;border-right:1px solid var(--lh)}
+.philosophy-item:not(:first-child){padding-left:28px}
+.philosophy-item:last-child{border-right:none;padding-right:0}
+.philosophy-num{font-family:var(--sf);font-size:1.45rem;font-weight:600;color:var(--seal);margin-bottom:14px;line-height:1}
+.philosophy-item h3{font-family:var(--sf);font-size:1.06rem;font-weight:600;color:var(--w);letter-spacing:.04em;margin-bottom:10px}
+.philosophy-item p{font-size:.84rem;color:var(--tw);line-height:1.75}
+.studio-banner{margin-top:58px;background:var(--w);color:var(--x);border-radius:var(--r3);padding:46px 42px;display:flex;justify-content:space-between;align-items:center;gap:30px;flex-wrap:wrap}
+.studio-banner-copy{max-width:540px}
+.studio-banner-kicker{font-size:.72rem;letter-spacing:.18em;color:var(--ln);margin-bottom:12px}
+.studio-banner h3{font-family:var(--sf);font-size:clamp(22px,2.5vw,30px);font-weight:600;letter-spacing:.05em;line-height:1.35;margin-bottom:10px}
+.studio-banner p{font-size:.86rem;color:var(--ln);line-height:1.7}
+.studio-banner-actions{display:flex;flex-wrap:wrap;gap:12px}
+.btn-xuan,.btn-xuan-ghost{min-height:50px;padding:0 24px;border-radius:var(--r1);font-size:.88rem;letter-spacing:.05em;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn-xuan{background:var(--x);color:var(--w);font-weight:600}.btn-xuan:hover{background:var(--sk)}
+.btn-xuan-ghost{border:1px solid var(--ls);color:var(--x);font-weight:500}.btn-xuan-ghost:hover{background:rgba(250,246,239,.08)}
+.split-section{display:grid;grid-template-columns:4fr 8fr;gap:56px;align-items:start}
+.contact-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:26px 36px}
+.contact-item{padding-bottom:18px;border-bottom:1px solid var(--lh)}
+.contact-item .label{font-size:.72rem;font-weight:500;letter-spacing:.2em;color:var(--tw);margin-bottom:8px}
+.contact-item .value{font-family:var(--sf);font-size:1.04rem;font-weight:600;color:var(--w);line-height:1.5}
+.contact-item a{border-bottom:1px solid var(--ls);padding-bottom:2px;display:inline-flex;align-items:center;min-height:44px}
+.contact-item a:hover{border-color:var(--w)}
+.contact-links{margin-top:26px;display:flex;flex-wrap:wrap;gap:10px}
+.contact-links a{min-height:44px;padding:0 16px;border:1px solid var(--lh);border-radius:var(--r1);background:var(--sk);font-size:.8rem;color:var(--w);display:inline-flex;align-items:center;gap:6px;transition:.22s var(--ez)}
+.contact-links a:hover{border-color:var(--w);background:var(--st)}
+.site-footer{border-top:1px solid var(--lh);padding:38px 0 46px;color:var(--tw);font-size:.78rem}
+.footer-inner{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
+.footer-brand{display:inline-flex;align-items:center;gap:10px}
+.footer-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.72rem;letter-spacing:.14em;color:var(--mu)}
+.tabbar{display:none}
+.voice-fab{position:fixed;right:28px;bottom:28px;z-index:110;min-height:48px;padding:0 18px;border-radius:var(--rp);background:rgba(253,251,247,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);color:var(--w);border:1px solid var(--ls);box-shadow:var(--sh2);display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:.8rem;font-weight:500;letter-spacing:.06em;transition:.22s var(--ez)}
+.voice-fab:hover{background:var(--st);border-color:var(--w)}
+.voice-fab:active{transform:scale(.96)}
+.voice-panel{position:fixed;inset:0;z-index:200;background:rgba(35,30,26,.42);display:none;align-items:flex-end;justify-content:center}
 .voice-panel.open{display:flex}
-.voice-card{
-  width:100%;background:var(--paper);
-  border-radius:20px 20px 0 0;
-  padding:22px 20px calc(26px + env(safe-area-inset-bottom,6px));
-  text-align:center;
-}
-.voice-title{
-  font-size:1.05rem;font-weight:800;color:var(--coffee);
-  margin-bottom:4px;
-}
-.voice-sub{font-size:.82rem;opacity:.6;margin-bottom:18px}
-.voice-mic{
-  width:96px;height:96px;border-radius:50%;
-  margin:0 auto 14px;
-  background:var(--coffee);color:var(--paper);
-  font-size:2.2rem;
-  display:flex;align-items:center;justify-content:center;
-  box-shadow:0 6px 18px rgba(58,40,24,.3);
-}
-.voice-mic.recording{animation:voicePulse 1.2s ease-in-out infinite}
-@keyframes voicePulse{
-  0%,100%{box-shadow:0 0 0 0 rgba(58,40,24,.35)}
-  50%{box-shadow:0 0 0 16px rgba(58,40,24,0)}
-}
-.voice-status{font-size:.95rem;font-weight:600;min-height:1.4em;margin-bottom:10px}
-.voice-chat{
-  display:none;flex-direction:column;gap:8px;
-  max-height:36vh;overflow-y:auto;
-  background:#fff;border:1px solid var(--line);border-radius:12px;
-  padding:12px 14px;margin-bottom:14px;
-  text-align:left;
-}
+.voice-card{width:100%;max-width:520px;background:var(--x);border-top:1px solid var(--lh);border-radius:18px 18px 0 0;padding:26px 24px calc(28px + env(safe-area-inset-bottom, 6px));text-align:center}
+.voice-title{font-family:var(--sf);font-size:1.12rem;font-weight:600;color:var(--w);letter-spacing:.06em;margin-bottom:6px}
+.voice-sub{font-size:.8rem;color:var(--tw);margin-bottom:20px;line-height:1.6}
+.voice-mic{width:82px;height:82px;border-radius:50%;margin:0 auto 14px;background:var(--w);color:var(--x);display:flex;align-items:center;justify-content:center;box-shadow:var(--sh2)}
+.voice-mic.recording{animation:voicePulse 1.6s ease-in-out infinite}
+@keyframes voicePulse{0%,100%{box-shadow:0 0 0 0 rgba(58,40,24,.28)}50%{box-shadow:0 0 0 14px rgba(58,40,24,0)}}
+.voice-status{font-size:.88rem;font-weight:500;color:var(--ip);min-height:1.5em;margin-bottom:12px}
+.voice-chat{display:none;flex-direction:column;gap:8px;max-height:36vh;overflow-y:auto;background:var(--sk);border:1px solid var(--lh);border-radius:var(--r2);padding:12px 14px;margin-bottom:14px;text-align:left}
 .voice-chat.open{display:flex}
-.bubble{max-width:86%;padding:8px 12px;border-radius:14px;font-size:.92rem;line-height:1.55;white-space:pre-wrap;word-break:break-word}
-.bubble.user{align-self:flex-end;background:var(--coffee);color:var(--paper);border-bottom-right-radius:4px}
-.bubble.guide{align-self:flex-start;background:#f1e9dc;color:var(--coffee);border-bottom-left-radius:4px}
-.voice-close{
-  font-size:.9rem;color:var(--coffee);opacity:.6;padding:8px 20px;
+.bubble{max-width:86%;padding:9px 13px;border-radius:12px;font-size:.88rem;line-height:1.55;white-space:pre-wrap;word-break:break-word}
+.bubble.user{align-self:flex-end;background:var(--w);color:var(--x);border-bottom-right-radius:4px}
+.bubble.guide{align-self:flex-start;background:var(--st);color:var(--w);border-bottom-left-radius:4px}
+.voice-close{min-height:44px;padding:8px 24px;font-size:.86rem;color:var(--tw);border-radius:var(--r1)}
+.voice-close:hover{color:var(--w);background:var(--st)}
+@media(max-width:960px){
+.container,.nav-inner,.catalog-inner,.footer-inner{padding-left:24px;padding-right:24px}
+.hero-grid{grid-template-columns:1fr;gap:30px}.hero-wrap{padding:36px 0 52px}.hero{padding-bottom:0}
+.tryon-layout{grid-template-columns:1fr;gap:30px}.tryon-aside{position:static}
+.ritual-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding-top:14px}
+.ritual-step{grid-template-columns:1fr;gap:4px;padding:8px 0;border-bottom:none}
+.showrooms-grid,.philosophy-grid,.split-section{grid-template-columns:1fr;gap:20px}
+.products{grid-template-columns:repeat(2,1fr);gap:28px 18px}
+.philosophy-item,.philosophy-item:not(:first-child){padding:22px 0;border-right:none;border-bottom:1px solid var(--lh)}
+.studio-banner{padding:34px 26px}
+}
+@media(max-width:899px){
+body{padding-bottom:96px}
+body::before{display:none}
+.nav-desktop{display:none!important}
+.tabbar{position:fixed;bottom:0;left:0;right:0;background:rgba(250,246,239,.96);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--lh);display:grid;grid-template-columns:repeat(5,1fr);z-index:100;padding:4px 6px calc(6px + env(safe-area-inset-bottom, 4px))}
+.tabbar a{min-height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:4px 0;color:var(--tw);font-size:.72rem;font-weight:500;border-radius:var(--r1)}
+.tabbar a.active{color:var(--w);font-weight:600}
+.tabbar a.cta{color:var(--w);background:rgba(243,237,227,.72);border:1px solid var(--lh);margin:3px 4px;font-weight:600}
+.voice-fab{right:12px;bottom:calc(70px + env(safe-area-inset-bottom, 6px));width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;background:rgba(253,251,247,.88);border:1px solid var(--ls);box-shadow:0 4px 16px rgba(58,40,24,.08)}
+.voice-fab-label{display:none}
+}
+@media(max-width:560px){
+.container,.nav-inner,.catalog-inner,.footer-inner{padding-left:18px;padding-right:18px}
+.nav-inner{padding-top:6px;padding-bottom:6px;gap:6px}.nav-meta{display:none}
+.nav-brand{font-size:.98rem;letter-spacing:.04em}
+.nav-actions{gap:2px}.nav-actions a{padding:0 8px;font-size:.74rem}.nav-actions a.nav-outline{padding:0 10px}
+.zen-section,.catalog{padding:56px 0}
+.hero-wrap{padding:24px 0 40px}.hero-kicker{margin-bottom:16px;font-size:.68rem}
+.hero-headline-row{gap:2px;margin-bottom:16px}
+.hero-headline-row .zen-seal{margin-top:.2em;margin-left:-.14em}
+.hero h1{font-size:32px;letter-spacing:.06em}.hero p.hero-lead{margin-bottom:24px}
+.hero-cta-row{flex-direction:column}.btn-primary,.btn-secondary{width:100%}
+.hero-image{aspect-ratio:16/9}
+.ritual-steps,.products,.contact-grid{grid-template-columns:1fr}
+.tryon-form{padding:22px 18px}.furn-grid{grid-template-columns:1fr 1fr;gap:10px}
+.studio-banner{padding:28px 20px}.studio-banner-actions,.studio-banner-actions a{width:100%}
+}
+@media(prefers-reduced-motion:reduce){
+*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+body::before{display:none}
 }
 </style>
 </head>
 <body>
-
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" focusable="false"><defs>
+<symbol id="i-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.4-2h4.2l1.4 2h2A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.2"/></symbol>
+<symbol id="i-room" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 4l8.5 6.5V19.5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M9.5 20.5v-6h5v6"/></symbol>
+<symbol id="i-sofa" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 11.5V8a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v3.5"/><path d="M2.5 13a1.5 1.5 0 0 1 3 0v3.5h13V13a1.5 1.5 0 0 1 3 0v4.5a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1z"/><path d="M5.5 18.5v2M18.5 18.5v2"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5A2 2 0 0 1 6.5 4.5h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H10l-4.5 3.5v-3.5h-1z"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5h3l1.3 3.6-1.8 1.4a11.5 11.5 0 0 0 5.5 5.5l1.4-1.8 3.6 1.3v3a1.5 1.5 0 0 1-1.6 1.5A14 14 0 0 1 5 6.1 1.5 1.5 0 0 1 6.5 4.5z"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.5-3.2 4-4.5 7-4.5s5.5 1.3 7 4.5"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0M12 17.5v3M9 20.5h6"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1.5"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 13.8 10.2 20.5 12 13.8 13.8 12 20.5 10.2 13.8 3.5 12 10.2 10.2z"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m0 0-5-5m5 5-5 5"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4.5V8.5h-4"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></symbol>
+</defs></svg>
 <nav class="nav">
-  <div class="nav-logo">
-    银杏家具
-    <small>柞水 · 13359140982</small>
-  </div>
-  <div class="nav-actions">
-    <a href="/chat-guide">AI 导购</a>
-    <a href="tel:13359140982">联系我们</a>
-    <a href="/login" id="nav-me">登录</a>
-  </div>
+<div class="nav-inner">
+<a href="/" class="nav-logo" aria-label="银杏家具首页">
+<span class="zen-seal zen-seal--sq" aria-hidden="true">宜</span>
+<span class="nav-brand">银杏家具</span>
+<span class="nav-meta">实景云展</span>
+</a>
+<div class="nav-actions">
+<a href="#showrooms" class="nav-desktop">示范展厅</a>
+<a href="/mall" class="nav-desktop">寻源找厂</a>
+<a href="/studio" class="nav-desktop">商家开馆</a>
+<a href="/chat-guide">AI 导购</a>
+<a href="tel:13359140982" class="nav-outline">联系我们</a>
+<a href="/login" id="nav-me">登录</a>
+</div>
+</div>
 </nav>
-
+<header class="hero-wrap">
+<div class="container">
+<div class="hero-grid">
 <section class="hero">
-  <h1>沙发<br>搬进你家<br>再决定</h1>
-  <p>拍一张你家客厅照片发我。AI 把店里沙发"摆"进你家客厅。看到真实效果，再来店里坐坐。</p>
+<div class="hero-kicker">东方实景云展</div>
+<div class="hero-headline-row">
+<h1>未入其室，<br>先见其宜。</h1>
+<span class="zen-seal" aria-hidden="true">宜室宜家</span>
+</div>
+<p class="hero-lead">沙发搬进你家再决定。拍张自家客厅照，先摆进去看看合不合意——心里踏实了，再来店里坐坐。</p>
+<div class="hero-cta-row">
+<a href="#tryon" class="btn-primary">
+<svg class="ico ico-sm" aria-hidden="true"><use href="#i-camera"/></svg>
+<span>把家具摆进我家</span>
+</a>
+<a href="/studio" class="btn-secondary">
+<span>家具厂 30 秒开云展厅</span>
+<svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg>
+</a>
+</div>
 </section>
-
+<figure class="hero-figure">
 <div class="hero-image">
-  <!-- 生产出口只有约 16KB/s：原来这张是 1.4MB 的透明底 PNG，hero 要一分半才出来。
-     已把透明背景合成到 .hero-image 的纯色咖啡底上、压成 103KB 的 JPEG，画质无差。
-     onerror 的兜底同步换成同目录下更小的 sofa-tihua.jpg。 -->
-    <img id="heroImg" src="/images/sofa-tihua-hero.jpg" alt="主推沙发" onerror="this.style.background='#3a2818';this.style.display='block'">
-  <div class="label">主推 · 3.4 米</div>
+<img id="heroImg" src="/images/hero-zen-living.jpg" alt="银杏家具新中式静奢客厅实景" fetchpriority="high" decoding="sync" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/images/sofa-tihua-hero.jpg';}else{this.onerror=null;this.style.display='none';this.parentNode.style.background='#3a2818';}">
 </div>
-
-<!-- ★★★ AI 试摆（核心功能 · 主页集成）★★★ -->
-<section class="tryon" id="tryon">
-  <div class="section-tag">— AI 试摆</div>
-  <h2 class="section-title">照片传上去<br>家具马上搬进你家</h2>
-
-  <div class="tryon-grid">
-    <!-- 左：表单 -->
-    <div>
-      <form class="tryon-form" id="tryonForm">
-        <h3>📷 三步出图</h3>
-        <p class="lead">房间照 + 选家具 → 约 60 秒出真实合成图 → 不满意换款</p>
-
-        <!-- 客厅照 -->
-        <div class="field">
-          <label>
-            <span><span class="req">*</span> 房间照片</span>
-            <span class="hint">手机拍照直接选</span>
-          </label>
-          <label class="file-field" id="roomField">
-            <input name="room" type="file" accept="image/*" style="display:none">
-            <div class="icon">📷</div>
-            <div class="label">点击拍照 / 选择房间照片</div>
-            <div class="hint">支持 JPG / PNG，≤ 15MB</div>
-            <img class="preview" id="roomPreview">
-          </label>
-
-          <!-- 历史照片墙 -->
-          <div class="history" id="historyBox">
-            <div class="history-title">用之前传过的照片</div>
-            <div class="history-grid" id="historyGrid"></div>
-          </div>
-
-          <!-- 没传图？用默认体验 -->
-          <button type="button" class="default-room-btn" id="useDefaultBtn">
-            <span id="defaultBtnLabel">🪄 没有照片？用默认房间图体验一下</span>
-          </button>
-        </div>
-
-        <!-- 家具选择 -->
-        <div class="field">
-          <label>
-            <span><span class="req">*</span> 想摆的家具</span>
-            <span class="hint">点图片选中</span>
-          </label>
-          <div class="cat-tabs" id="catTabs"></div>
-          <select name="productId" id="prodSelect" style="display:none"></select>
-          <div class="furn-grid" id="furnGrid"></div>
-        </div>
-
-        <!-- 手机号 -->
-        <div class="field">
-          <label>
-            <span>手机号</span>
-            <span class="hint">便于复用历史照片</span>
-          </label>
-          <input id="phoneInput" name="phone" type="tel" inputmode="numeric" pattern="1[3-9][0-9]{9}" maxlength="11" placeholder="11位手机号（选填）">
-        </div>
-
-        <!-- 提示词预设 + 自定义编辑 -->
-        <div class="field">
-          <label>
-            <span>提示词风格</span>
-            <span class="hint">可选预设 / 自定义</span>
-          </label>
-          <select id="presetSelect" style="margin-bottom:10px">
-            <option value="default">自然摆放（默认）</option>
-            <option value="sunlight">暖光氛围 · 午后阳光</option>
-            <option value="night">夜晚温馨 · 暖色台灯</option>
-            <option value="minimal">极简留白</option>
-            <option value="family">家庭生活感</option>
-            <option value="custom">自定义（下方输入）</option>
-          </select>
-          <textarea id="customPrompt" placeholder="例如：放在落地窗前，阳光从左边洒进来" rows="2" style="font-family:inherit;font-size:0.95rem;padding:12px;border:1.5px solid var(--coffee);background:var(--paper);resize:vertical;display:none"></textarea>
-        </div>
-
-        <button type="submit" class="submit-btn" id="submitBtn">
-          立即生成 <span class="eta">· 约 60 秒</span>
-        </button>
-
-        <!-- 大读秒计时器（按钮下方） -->
-        <div class="big-timer" id="bigTimer">
-          <div class="big-timer-num" id="bigTimerNum">0.0</div>
-          <div class="big-timer-lbl">秒 · AI 合成中</div>
-        </div>
-      </form>
-    </div>
-
-    <!-- 右：结果 -->
-    <div class="tryon-result" id="tryonResult">
-      <div class="state" id="stateIdle">
-        <div style="font-size:48px;margin-bottom:12px">🛋️</div>
-        <div class="state-title">这里会显示合成图</div>
-        <div class="state-time">传客厅照 + 选家具 → 点"立即生成"</div>
-      </div>
-    </div>
-  </div>
+<figcaption class="hero-caption">
+<span>主推实景 · 3.4 米 素麻胡桃木榻</span>
+<span>客厅实拍参考</span>
+</figcaption>
+</figure>
+</div>
+</div>
+</header>
+<section class="zen-section" id="tryon">
+<div class="container">
+<div class="tryon-layout">
+<aside class="tryon-aside">
+<div class="section-tag">壹 · 一室试摆</div>
+<h2 class="section-title">照片传上去<br>家具入厅堂</h2>
+<p class="section-lead">不必凭空想象尺寸与色泽。上传一张房间实景，挑一件心仪家具，在线先看摆放效果。</p>
+<div class="ritual-steps" aria-label="三步流程">
+<div class="ritual-step"><div class="n">01</div><div><h3>传房间照</h3><p>手机随手拍一张自家客厅或卧室，亦可先用示例房试看</p></div></div>
+<div class="ritual-step"><div class="n">02</div><div><h3>选心仪家具</h3><p>按品类点选沙发或实木床，实拍真物直接入画</p></div></div>
+<div class="ritual-step"><div class="n">03</div><div><h3>踏实再决定</h3><p>约 60 秒成图，合意再预约到店坐坐，不满意随时换款</p></div></div>
+</div>
+<div class="aside-links">
+<a href="/chat-guide"><span>想先问款式与尺寸？打开 AI 聊天导购</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+<a href="/whole-home"><span>一次配齐客餐厅？体验整屋搭配升级版</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+</div>
+</aside>
+<div class="tryon-grid">
+<div>
+<form class="tryon-form" id="tryonForm">
+<div class="tryon-form-head">
+<h3>一室试摆工坊</h3>
+<p class="lead">房间照 + 选家具 → 实景合成 → 满意再决定</p>
+</div>
+<div class="field">
+<label><span><span class="req">*</span>房间照片</span><span class="hint">手机拍照直接选取</span></label>
+<label class="file-field" id="roomField">
+<input name="room" type="file" accept="image/*" style="display:none">
+<div class="icon"><svg class="ico" aria-hidden="true"><use href="#i-camera"/></svg></div>
+<div class="label">点击拍照或选择房间照片</div>
+<div class="hint">支持 JPG / PNG，15MB 以内</div>
+<img class="preview" id="roomPreview" alt="已选房间预览">
+</label>
+<div class="history" id="historyBox">
+<div class="history-title">复用曾上传的房间照片</div>
+<div class="history-grid" id="historyGrid"></div>
+</div>
+<button type="button" class="default-room-btn" id="useDefaultBtn">
+<svg class="ico ico-sm" aria-hidden="true"><use href="#i-spark"/></svg>
+<span id="defaultBtnLabel">没有照片？用默认房间图体验一下</span>
+</button>
+</div>
+<div class="field">
+<label><span><span class="req">*</span>想摆的家具</span><span class="hint">轻点图片选中</span></label>
+<div class="cat-tabs" id="catTabs"></div>
+<select name="productId" id="prodSelect" style="display:none" aria-hidden="true"></select>
+<div class="furn-grid" id="furnGrid"></div>
+</div>
+<div class="field">
+<label for="phoneInput"><span>手机号</span><span class="hint">便于复用历史照片</span></label>
+<input id="phoneInput" name="phone" type="tel" inputmode="numeric" pattern="1[3-9][0-9]{9}" maxlength="11" placeholder="11 位手机号（选填）">
+</div>
+<div class="field">
+<label for="presetSelect"><span>光影氛围</span><span class="hint">默认自然日光 · 可自定义</span></label>
+<select id="presetSelect">
+<option value="default">自然摆放（默认）</option>
+<option value="sunlight">暖光氛围 · 午后阳光</option>
+<option value="night">夜晚温馨 · 暖色台灯</option>
+<option value="minimal">极简留白</option>
+<option value="family">家庭生活感</option>
+<option value="custom">自定义场景描述（下方输入）</option>
+</select>
+<textarea id="customPrompt" placeholder="例如：置于落地窗畔，午后柔光从左侧映入" rows="2" style="display:none"></textarea>
+</div>
+<button type="submit" class="submit-btn" id="submitBtn">立即生成 <span class="eta">· 约 60 秒</span></button>
+<div class="big-timer" id="bigTimer">
+<div class="big-timer-num" id="bigTimerNum">0.0</div>
+<div class="big-timer-lbl">秒 · 正在将家具安入客厅</div>
+<div class="big-timer-bar" aria-hidden="true"></div>
+</div>
+</form>
+</div>
+<div class="tryon-result" id="tryonResult">
+<div class="state" id="stateIdle">
+<div class="state-ico"><svg class="ico ico-lg" aria-hidden="true"><use href="#i-sofa"/></svg></div>
+<div class="state-title">此处将呈现落位实景</div>
+<div class="state-time">上传房间照并选中一件家具，点击「立即生成」即可预览</div>
+</div>
+</div>
+</div>
+</div>
+</div>
 </section>
-
-<!-- 三步流程 -->
-<section class="steps">
-  <div class="section-tag">— 如何使用</div>
-  <h2 class="section-title">三步把家具<br>搬进您家</h2>
-  <div class="steps-grid">
-    <div class="step">
-      <div class="n">01</div>
-      <h3>传房间照</h3>
-      <p>把房间拍一张，点上面"立即生成"</p>
-    </div>
-    <div class="step">
-      <div class="n">02</div>
-      <h3>选家具</h3>
-      <p>点下方图片选沙发 / 柜 / 床</p>
-    </div>
-    <div class="step">
-      <div class="n">03</div>
-      <h3>看效果</h3>
-      <p>约 60 秒出图，不满意换款</p>
-    </div>
-  </div>
+<section class="zen-section zen-section--stone" id="showrooms">
+<div class="container">
+<div class="showrooms-head">
+<div class="section-tag">贰 · 千厂千面</div>
+<h2 class="section-title">一店一界，各安其韵</h2>
+<p class="section-lead">不止一家老店。无论县域体验馆还是佛山龙江、江西南康源头厂，皆可拥有独立白标云展厅与专属品牌 AI 导购，私域自守、互不截流。</p>
+</div>
+<div class="showrooms-grid">
+<a href="/s/yinxing" class="showroom-card">
+<div>
+<div class="showroom-top"><span class="showroom-type">县域亲民体验店</span><span class="showroom-pass">免登录直入</span></div>
+<h3>银杏家具 · 柞水展厅</h3>
+<p>严选百款源头好家具，暖绘本导购「阿杏」陪乡亲先摆进自家客厅，满意再来店坐坐。</p>
+<div class="showroom-tags"><span>导购「阿杏」</span><span>源头严选</span><span>长辈大字模式</span></div>
+</div>
+<div class="showroom-foot"><span>步入银杏云展厅</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></div>
+</a>
+<a href="/s/longjiang-muye" class="showroom-card">
+<div>
+<div class="showroom-top"><span class="showroom-type">意式高定源头厂</span><span class="showroom-pass">私密馆口令 8899</span></div>
+<h3>佛山龙江 · 慕野家具</h3>
+<p>意式极简真皮源头厂，主理人肖像「林主编」配招商经理「陈经理」，不露厂价、询价解锁，动态水印护原创。</p>
+<div class="showroom-tags"><span>主理人「林主编」</span><span>不露底价</span><span>防盗水印</span></div>
+</div>
+<div class="showroom-foot"><span>步入慕野源头厂</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></div>
+</a>
+<a href="/s/nankang-songhe" class="showroom-card">
+<div>
+<div class="showroom-top"><span class="showroom-type">东方器物实木厂</span><span class="showroom-pass">免登录直入</span></div>
+<h3>江西南康 · 松鹤木作</h3>
+<p>北美黑胡桃榫卯实木直供，实木大匠「鲁大匠」将看不见的骨架工艺讲透，兼配售后量尺管家「阿明」。</p>
+<div class="showroom-tags"><span>大匠「鲁大匠」</span><span>榫卯溯源</span><span>量尺管家</span></div>
+</div>
+<div class="showroom-foot"><span>步入松鹤木作馆</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></div>
+</a>
+</div>
+<div class="showrooms-bar">
+<div class="showrooms-bar-copy"><strong>家具厂与终端门店？</strong> 30 秒自助开馆，3 分钟生成专属品牌导购形象，支持上游一厂授权下游百店换肤卖货。</div>
+<div class="showrooms-bar-links">
+<a href="/mall"><span>寻源找厂广场</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+<a href="/studio"><span>30 秒自助开馆</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+</div>
+</div>
+</div>
 </section>
-
-<!-- 家具板块（按品类数据驱动渲染：沙发 / 卧室 …，见 renderSections） -->
 <div id="catalogSections"></div>
-
-<!-- 联系 -->
-<section class="contact">
-  <div class="section-tag">— 来店</div>
-  <h2 class="section-title">坐坐</h2>
-  <div class="contact-grid">
-    <div class="contact-item">
-      <div class="label">地址</div>
-      <div class="value">柞水县乾佑街道<br>农机路河西</div>
-    </div>
-    <div class="contact-item">
-      <div class="label">电话</div>
-      <div class="value"><a href="tel:13359140982">13359140982</a></div>
-    </div>
-    <div class="contact-item">
-      <div class="label">营业</div>
-      <div class="value">9:00 – 20:00<br>全年无休</div>
-    </div>
-    <div class="contact-item">
-      <div class="label">微信</div>
-      <div class="value">同号</div>
-    </div>
-  </div>
+<section class="zen-section zen-section--stone">
+<div class="container">
+<div class="section-tag">肆 · 器物之道</div>
+<h2 class="section-title">交易之前，先把心安放</h2>
+<p class="section-lead">买一件陪家人十年的家具，怕的不是价钱，是搬进门后的遗憾；做一门源头好生意，怕的不是辛苦，是真心换来沉默与比价。</p>
+<div class="philosophy-grid">
+<div class="philosophy-item"><div class="philosophy-num">壹</div><h3>形神如一，不改真貌</h3><p>拒绝虚构“买不到的效果图”。尽量守住家具轮廓与空间尺度，衔接实物色卡小样与到店核验，把落差与退货消解在定单之前。</p></div>
+<div class="philosophy-item"><div class="philosophy-num">贰</div><h3>一店一界，私域自守</h3><p>每座云展厅白标独立，绝不向竞品导流、绝不泄露源头底价。客户手机号、客厅试摆记录与意向线索只归商家自有。</p></div>
+<div class="philosophy-item"><div class="philosophy-num">叁</div><h3>一厂成库，百店同辉</h3><p>源头厂一次建库，即可一键授权全国下游门店换上自家招牌卖货。上游看脱敏试摆热度排产，下游零压货也能体面成单。</p></div>
+</div>
+<div class="studio-banner">
+<div class="studio-banner-copy">
+<div class="studio-banner-kicker">致家具源头厂与终端展厅</div>
+<h3>让您的好家具，先住进客户的客厅</h3>
+<p>无需设计师，不必反复拍天价画册。像发朋友圈一样上新，语音一句话改价上下架，24 小时承接高意向私域线索。</p>
+</div>
+<div class="studio-banner-actions">
+<a href="/studio" class="btn-xuan"><span>30 秒免费开馆</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+<a href="/mall" class="btn-xuan-ghost"><span>查看产业带源头厂</span></a>
+</div>
+</div>
+</div>
 </section>
-
-<!-- 更多功能入口（AI 试摆 / AI 导购 / 整屋搭配 · 放在页面最底部） -->
-<section class="more-features">
-  <div class="section-tag">— 更多功能</div>
-  <h2 class="section-title">还有这些<br>帮您省心</h2>
-  <div class="more-grid">
-    <a href="#tryon" class="upgrade-banner">
-      <div class="upgrade-tag">核心 · AI 试摆</div>
-      <div class="upgrade-title">📷 照片传上去<br>沙发马上搬进你家</div>
-      <div class="upgrade-desc">拍一张客厅照 → AI 把店里沙发“摆”进你家 → 约 60 秒出真实效果图 → 满意再来店</div>
-      <div class="upgrade-cta">去试摆 →</div>
-    </a>
-    <a href="/chat-guide" class="upgrade-banner">
-      <div class="upgrade-tag">新功能 · AI 导购</div>
-      <div class="upgrade-title">💬 AI 聊天导购助手</div>
-      <div class="upgrade-desc">问沙发款式、价格、门店地址 → 按店里真实在售商品回答 → 再决定试摆或到店</div>
-      <div class="upgrade-cta">打开导购 →</div>
-    </a>
-    <a href="/whole-home" class="upgrade-banner">
-      <div class="upgrade-tag">升级版 · 新功能</div>
-      <div class="upgrade-title">🏠 整屋搭配 升级版</div>
-      <div class="upgrade-desc">3-6 张房间照 → AI 出整屋方案 + 透明报价 → 不用跑装修公司</div>
-      <div class="upgrade-cta">立即体验 →</div>
-    </a>
-  </div>
+<section class="zen-section contact">
+<div class="container">
+<div class="split-section">
+<div>
+<div class="section-tag">伍 · 线下本源</div>
+<h2 class="section-title">来店坐坐</h2>
+<p class="section-lead">看得真切，更要坐得舒坦。银杏家具实体体验馆全年迎候，随时拨号咨询或预约看样。</p>
+<div class="contact-links">
+<a href="/chat-guide"><span>AI 聊天导购</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+<a href="/whole-home"><span>整屋搭配方案</span><svg class="ico ico-sm" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+</div>
+</div>
+<div class="contact-grid">
+<div class="contact-item"><div class="label">体验馆地址</div><div class="value">柞水县乾佑街道<br>农机路河西</div></div>
+<div class="contact-item"><div class="label">门店直拨</div><div class="value tnum"><a href="tel:13359140982">13359140982</a></div></div>
+<div class="contact-item"><div class="label">营业时辰</div><div class="value tnum">9:00 – 20:00<br>全年无休</div></div>
+<div class="contact-item"><div class="label">微信咨询</div><div class="value">同号 · 随时发客厅照</div></div>
+</div>
+</div>
+</div>
 </section>
-
-<footer style="padding:48px 24px 32px;border-top:1px solid var(--line);font-size:.8rem;display:flex;justify-content:space-between;align-items:baseline;color:var(--ink);opacity:.6">
-  <span>© 银杏家具 · 时光不负此行</span>
-  <span style="font-family:monospace;letter-spacing:.1em">ZHA‐SHUI 1973</span>
+<footer class="site-footer">
+<div class="footer-inner">
+<div class="footer-brand">
+<span class="zen-seal zen-seal--sq" aria-hidden="true">柞</span>
+<span>© 银杏家具 · 未入其室，先见其宜 · 时光不负此行</span>
+</div>
+<span class="footer-code">ZHA‐SHUI 1973</span>
+</div>
 </footer>
-
 <div class="tabbar">
-  <a href="/" class="active"><span class="ico">🏠</span><span>首页</span></a>
-  <a href="/chat-guide"><span class="ico">💬</span><span>导购</span></a>
-  <a href="#tryon" class="cta"><span class="ico">📷</span><span>试摆</span></a>
-  <a href="tel:13359140982"><span class="ico">📞</span><span>拨号</span></a>
-  <a href="/login" id="nav-me-tab"><span class="ico">👤</span><span>我的</span></a>
+<a href="/" class="active"><svg class="ico" aria-hidden="true"><use href="#i-room"/></svg><span>首页</span></a>
+<a href="/chat-guide"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span>导购</span></a>
+<a href="#tryon" class="cta"><svg class="ico" aria-hidden="true"><use href="#i-camera"/></svg><span>试摆</span></a>
+<a href="tel:13359140982"><svg class="ico" aria-hidden="true"><use href="#i-phone"/></svg><span>拨号</span></a>
+<a href="/login" id="nav-me-tab"><svg class="ico" aria-hidden="true"><use href="#i-user"/></svg><span>我的</span></a>
 </div>
-
-<button class="voice-fab" id="voiceFab" onclick="openVoicePanel()" aria-label="语音导购">🎤</button>
+<button class="voice-fab" id="voiceFab" onclick="openVoicePanel()" aria-label="语音导购">
+<svg class="ico" aria-hidden="true"><use href="#i-mic"/></svg>
+<span class="voice-fab-label">语音问店</span>
+</button>
 <div class="voice-panel" id="voicePanel">
-  <div class="voice-card">
-    <div class="voice-title">AI 语音导购</div>
-    <div class="voice-sub">点话筒接通，像打电话一样聊 · 说完自动回答 · 也可以直接拨 13359140982</div>
-    <button class="voice-mic" id="voiceMic" onclick="toggleVoiceRecording()">🎤</button>
-    <div class="voice-status" id="voiceStatus">点上面的话筒开始提问</div>
-    <div class="voice-chat" id="voiceChat"></div>
-    <button class="voice-close" onclick="closeVoicePanel()">关闭</button>
-  </div>
+<div class="voice-card">
+<div class="voice-title">AI 语音导购</div>
+<div class="voice-sub">轻点话筒接通，如致电门店般自然交谈 · 亦可直拨 <span class="tnum">13359140982</span></div>
+<button class="voice-mic" id="voiceMic" onclick="toggleVoiceRecording()" aria-label="开始或结束语音通话">
+<svg class="ico ico-xl" aria-hidden="true"><use id="voiceMicUse" href="#i-mic"/></svg>
+</button>
+<div class="voice-status" id="voiceStatus">轻点上方话筒开始提问</div>
+<div class="voice-chat" id="voiceChat"></div>
+<button class="voice-close" onclick="closeVoicePanel()">关闭</button>
 </div>
-
+</div>
 <script>
 // ===== 数据加载 =====
 let PRODUCTS = [];
@@ -597,977 +558,492 @@ let SELECTED_PRODUCT = null;
 let CATEGORIES = [];
 let SELECTED_CATEGORY = null;
 const ETA_SECONDS = 60;
-
-// HTML 转义：商品字段/AI 返回文本可能含 HTML，插 innerHTML 前必须过一遍
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]))}
-
 async function loadProducts() {
-  const r = await fetch('/api/products').then(r=>r.json());
-  PRODUCTS = (r.data && r.data.products) || r.products || [];
-  try {
-    const cr = await fetch('/api/categories').then(r=>r.json());
-    CATEGORIES = (cr.data && cr.data.categories) || [];
-  } catch (_) { CATEGORIES = []; }
-  // 默认落在第一个启用品类（通常沙发）
-  if (!SELECTED_CATEGORY) {
-    const firstEnabled = CATEGORIES.find(c => c.enabled);
-    SELECTED_CATEGORY = firstEnabled ? firstEnabled.id : null;
-  }
-  renderCategoryTabs();
-  renderFurnGrid();
-  renderSections();
-  setHeroImage();
-  updateDefaultRoomLabel();
+const r = await fetch('/api/products').then(r=>r.json());
+PRODUCTS = (r.data && r.data.products) || r.products || [];
+try {
+const cr = await fetch('/api/categories').then(r=>r.json());
+CATEGORIES = (cr.data && cr.data.categories) || [];
+} catch (_) { CATEGORIES = []; }
+if (!SELECTED_CATEGORY) {
+const firstEnabled = CATEGORIES.find(c => c.enabled);
+SELECTED_CATEGORY = firstEnabled ? firstEnabled.id : null;
 }
-
+renderCategoryTabs();
+renderFurnGrid();
+renderSections();
+setHeroImage();
+updateDefaultRoomLabel();
+}
 function setHeroImage() {
-  // ⚠️ hero 只能用 /images 下的静态图。原来这里直接拿主推商品的 image，而商品图存在
-  // MinIO 的 /uploads 下、是老板后台上传的原图——生产实测有一张 1.28MB 的 PNG，
-  // 按服务器约 16KB/s 的出口 120 秒都传不完，首页最好的一块位置等于永远是空的。
-  // 商品归商品卡用（那里有 alt、有占位、坏了也看得懂），hero 必须用我们控得住、
-  // 已经优化过的静态图。同一张图也仍是 sofa-1 的真机照，只是压到了 103KB。
-  const hero = document.getElementById('heroImg');
-  if (!hero) return;
-  const featured = PRODUCTS.find(p => p.id === 'sofa-1')
-    || PRODUCTS.find(p => catOf(p) === 'sofa' && p.status !== '下架')
-    || PRODUCTS[0];
-  const local = featured && /^\/images\//.test(String(featured.image || '')) ? featured.image : null;
-  const target = local || '/images/sofa-tihua-hero.jpg';
-  hero.onerror = () => { if (!hero.src.includes('sofa-tihua-hero.jpg')) hero.src = '/images/sofa-tihua-hero.jpg'; };
-  hero.src = target;
+const hero = document.getElementById('heroImg');
+if (!hero) return;
+const target = '/images/hero-zen-living.jpg';
+hero.onerror = () => {
+if (!hero.src.includes('sofa-tihua-hero.jpg')) {
+hero.src = '/images/sofa-tihua-hero.jpg';
+} else {
+hero.onerror = null;
+hero.style.display = 'none';
+if (hero.parentNode) hero.parentNode.style.background = '#3a2818';
 }
-
-// 品类归一（与后端一致）：英文 category 优先，缺省按 id 前缀猜，再缺省 sofa
+};
+if (!hero.getAttribute('src') || hero.getAttribute('src').includes('sofa-zhongshi')) {
+hero.src = target;
+}
+}
 function catOf(p) {
-  const IDS = ['sofa', 'cabinet', 'bed', 'table', 'other'];
-  const c = String(p.category || '').toLowerCase();
-  if (IDS.includes(c)) return c;
-  const pre = String(p.id || '').toLowerCase().split('-')[0];
-  return IDS.includes(pre) ? pre : 'sofa';
+const IDS = ['sofa', 'cabinet', 'bed', 'table', 'other'];
+const c = String(p.category || '').toLowerCase();
+if (IDS.includes(c)) return c;
+const pre = String(p.id || '').toLowerCase().split('-')[0];
+return IDS.includes(pre) ? pre : 'sofa';
 }
-
-// 按品类渲染首页"板块"：只渲染启用且有在售商品的品类，不再写死 6 款
 function renderSections() {
-  const host = document.getElementById('catalogSections');
-  if (!host) return;
-  const enabled = CATEGORIES.filter(c => c.enabled !== false);
-  const blocks = enabled.map(cat => ({
-    cat,
-    items: PRODUCTS.filter(p => p.status !== '下架' && catOf(p) === cat.id),
-  })).filter(b => b.items.length > 0);
-  host.innerHTML = blocks.map(({ cat, items }) => `
-    <section class="catalog">
-      <div class="section-tag">— ${esc([cat.badge, '现货'].filter(Boolean).join(' · '))}</div>
-      <h2 class="section-title">${esc(cat.name)}</h2>
-      <div class="products">
-        ${items.map(p => `
-          <div class="product">
-            <a href="/product/${esc(p.id)}" class="product-link">
-              <div class="product-image">
-                <img src="${esc(p.image)}" alt="${esc(p.name)}" onerror="this.style.display='none';this.parentNode.style.background='#3a2818'">
-              </div>
-              <div class="product-meta"><h4>${esc(p.name)}</h4><span class="price">${esc(p.price)}</span></div>
-              ${(p.sellingPoints && p.sellingPoints[0]) ? `<div class="product-sell">${esc(p.sellingPoints[0])}</div>` : ''}
-            </a>
-            <button type="button" class="take-home-btn" data-id="${esc(p.id)}">把这张${esc(cat.noun || '家具')}搬回家试试</button>
-          </div>`).join('')}
-      </div>
-    </section>`).join('');
+const host = document.getElementById('catalogSections');
+if (!host) return;
+const enabled = CATEGORIES.filter(c => c.enabled !== false);
+const blocks = enabled.map(cat => ({
+cat,
+items: PRODUCTS.filter(p => p.status !== '下架' && catOf(p) === cat.id),
+})).filter(b => b.items.length > 0);
+host.innerHTML = blocks.map(({ cat, items }, idx) => {
+const prefix = idx === 0 ? '叁 · ' : '';
+return `
+<section class="catalog">
+<div class="catalog-inner">
+<div class="section-tag">${prefix}${esc([cat.badge, '现货实拍'].filter(Boolean).join(' · '))}</div>
+<h2 class="section-title">${esc(cat.name)}</h2>
+<div class="products">
+${items.map(p => `
+<div class="product">
+<a href="/product/${esc(p.id)}" class="product-link">
+<div class="product-image">
+<img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy" decoding="async" onerror="this.style.display='none';this.parentNode.style.background='#3a2818'">
+</div>
+<div class="product-meta"><h4>${esc(p.name)}</h4><span class="price">${esc(p.price)}</span></div>
+${(p.sellingPoints && p.sellingPoints[0]) ? `<div class="product-sell">${esc(p.sellingPoints[0])}</div>` : ''}
+</a>
+<button type="button" class="take-home-btn" data-id="${esc(p.id)}">把这张${esc(cat.noun || '家具')}搬回家试试</button>
+</div>`).join('')}
+</div>
+</div>
+</section>`;
+}).join('');
 }
-
-// 试摆区品类 tab：全部 + 各启用品类
 function renderCategoryTabs() {
-  const host = document.getElementById('catTabs');
-  if (!host) return;
-  const enabled = CATEGORIES.filter(c => c.enabled !== false);
-  const tabs = [{ id: '', name: '全部' }, ...enabled.map(c => ({ id: c.id, name: c.name }))];
-  host.innerHTML = tabs.map(t => `
-    <button type="button" class="cat-tab${String(SELECTED_CATEGORY || '') === t.id ? ' active' : ''}" data-cat="${esc(t.id)}">${esc(t.name)}</button>`).join('');
+const host = document.getElementById('catTabs');
+if (!host) return;
+const enabled = CATEGORIES.filter(c => c.enabled !== false);
+const tabs = [{ id: '', name: '全部' }, ...enabled.map(c => ({ id: c.id, name: c.name }))];
+host.innerHTML = tabs.map(t => `
+<button type="button" class="cat-tab${String(SELECTED_CATEGORY || '') === t.id ? ' active' : ''}" data-cat="${esc(t.id)}">${esc(t.name)}</button>`).join('');
 }
-
+// 严禁对 #furnGrid img 加 loading="lazy" 或 decoding="async"（保障首帧同步解码与 A1）
 function renderFurnGrid() {
-  const grid = document.getElementById('furnGrid');
-  const sel = document.getElementById('prodSelect');
-  const list = SELECTED_CATEGORY ? PRODUCTS.filter(p => catOf(p) === SELECTED_CATEGORY) : PRODUCTS;
-  sel.innerHTML = list.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-  grid.innerHTML = list.map(p => {
-    const cat = catById(catOf(p));
-    return `
-    <div class="furn-card" data-id="${esc(p.id)}">
-      <div class="furn-img"><img src="${esc(p.image)}" alt="${esc(p.name)}" onerror="this.style.display='none'"></div>
-      <div class="furn-meta">
-        <div class="cat">${esc(cat.name || p.category || '')}</div>
-        <h4>${esc(p.name)}</h4>
-      </div>
-    </div>`;
-  }).join('');
+const grid = document.getElementById('furnGrid');
+const sel = document.getElementById('prodSelect');
+const list = SELECTED_CATEGORY ? PRODUCTS.filter(p => catOf(p) === SELECTED_CATEGORY) : PRODUCTS;
+sel.innerHTML = list.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+grid.innerHTML = list.map(p => {
+const cat = catById(catOf(p));
+return `
+<div class="furn-card${SELECTED_PRODUCT === p.id ? ' active' : ''}" data-id="${esc(p.id)}">
+<div class="furn-img"><img src="${esc(p.image)}" alt="${esc(p.name)}" decoding="sync" onerror="this.style.display='none'"></div>
+<div class="furn-meta">
+<div class="cat">${esc(cat.name || p.category || '')}</div>
+<h4>${esc(p.name)}</h4>
+</div>
+</div>`;
+}).join('');
 }
-
-// 家具卡片点击：事件委托读 dataset.id，避免把 id 拼进内联 JS 字符串
 document.getElementById('furnGrid').addEventListener('click', e => {
-  const card = e.target.closest('.furn-card');
-  if (card) selectProduct(card.dataset.id);
+const card = e.target.closest('.furn-card');
+if (card) selectProduct(card.dataset.id);
 });
-
-// 品类 tab 点击：切换 SELECTED_CATEGORY 并刷新试摆选择器 + 默认房间提示
 document.getElementById('catTabs').addEventListener('click', e => {
-  const tab = e.target.closest('.cat-tab');
-  if (!tab) return;
-  SELECTED_CATEGORY = tab.dataset.cat || null;
-  if (SELECTED_PRODUCT) {
-    const p = PRODUCTS.find(x => x.id === SELECTED_PRODUCT);
-    if (p && SELECTED_CATEGORY && catOf(p) !== SELECTED_CATEGORY) selectProduct(null);
-  }
-  renderCategoryTabs();
-  renderFurnGrid();
-  updateDefaultRoomLabel();
+const tab = e.target.closest('.cat-tab');
+if (!tab) return;
+SELECTED_CATEGORY = tab.dataset.cat || null;
+if (SELECTED_PRODUCT) {
+const p = PRODUCTS.find(x => x.id === SELECTED_PRODUCT);
+if (p && SELECTED_CATEGORY && catOf(p) !== SELECTED_CATEGORY) selectProduct(null);
+}
+renderCategoryTabs();
+renderFurnGrid();
+updateDefaultRoomLabel();
 });
-
-// 板块卡片「搬回家试试」：带入品类 + 商品，平滑滚到试摆
 document.getElementById('catalogSections').addEventListener('click', e => {
-  const btn = e.target.closest('.take-home-btn');
-  if (!btn) return;
-  const id = btn.dataset.id;
-  const p = PRODUCTS.find(x => x.id === id);
-  if (!p) return;
-  SELECTED_CATEGORY = catOf(p);
-  selectProduct(id);
-  renderCategoryTabs();
-  renderFurnGrid();
-  updateDefaultRoomLabel();
-  document.getElementById('tryon').scrollIntoView({ behavior: 'smooth', block: 'start' });
+const btn = e.target.closest('.take-home-btn');
+if (!btn) return;
+const id = btn.dataset.id;
+const p = PRODUCTS.find(x => x.id === id);
+if (!p) return;
+SELECTED_CATEGORY = catOf(p);
+selectProduct(id);
+renderCategoryTabs();
+renderFurnGrid();
+updateDefaultRoomLabel();
+document.getElementById('tryon').scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
-
 function selectProduct(id) {
-  SELECTED_PRODUCT = id;
-  document.getElementById('prodSelect').value = id;
-  document.querySelectorAll('.furn-card').forEach(c=>{
-    c.classList.toggle('active', c.dataset.id === id);
-  });
+SELECTED_PRODUCT = id;
+document.getElementById('prodSelect').value = id || '';
+document.querySelectorAll('.furn-card').forEach(c=>{
+c.classList.toggle('active', c.dataset.id === id);
+});
 }
-
-// ===== 客厅照片（文件 + 历史复用）=====
 document.querySelector('input[name="room"]').addEventListener('change', async e=>{
-  const f = e.target.files[0];
-  if (!f) return;
-  SELECTED_ROOM_FILE = f;
-  SELECTED_ROOM_URL = null;
-  // 本地预览
-  const reader = new FileReader();
-  reader.onload = ev => document.getElementById('roomPreview').src = ev.target.result;
-  reader.readAsDataURL(f);
-  document.getElementById('roomPreview').style.display = 'block';
-  document.getElementById('roomField').querySelector('.label').textContent = f.name;
-  // 历史照片墙取消选择
-  document.querySelectorAll('.history-item').forEach(h=>h.classList.remove('selected'));
+const f = e.target.files[0];
+if (!f) return;
+SELECTED_ROOM_FILE = f;
+SELECTED_ROOM_URL = null;
+const reader = new FileReader();
+reader.onload = ev => document.getElementById('roomPreview').src = ev.target.result;
+reader.readAsDataURL(f);
+document.getElementById('roomPreview').style.display = 'block';
+document.getElementById('roomField').querySelector('.label').textContent = f.name;
+document.querySelectorAll('.history-item').forEach(h=>h.classList.remove('selected'));
+document.getElementById('useDefaultBtn').classList.remove('active');
 });
-
 async function loadHistory(phone) {
-  if (!phone || phone.length !== 11) {
-    document.getElementById('historyBox').classList.remove('show');
-    return;
-  }
-  const r = await fetch(`/api/tryon/history?phone=${phone}`).then(r=>r.json());
-  const rooms = (r.data && r.data.rooms) || [];
-  if (rooms.length === 0) {
-    document.getElementById('historyBox').classList.remove('show');
-    return;
-  }
-  const grid = document.getElementById('historyGrid');
-  grid.innerHTML = rooms.map(r=>`
-    <div class="history-item" data-url="${esc(r.url)}">
-      <img src="${esc(r.url)}" alt="之前上传的客厅照">
-    </div>
-  `).join('');
-  document.getElementById('historyBox').classList.add('show');
+if (!phone || phone.length !== 11) {
+document.getElementById('historyBox').classList.remove('show');
+return;
 }
-
-// 历史客厅照点击：事件委托读 dataset.url，url 不进内联 JS 字符串
+const r = await fetch(`/api/tryon/history?phone=${phone}`).then(r=>r.json());
+const rooms = (r.data && r.data.rooms) || [];
+if (rooms.length === 0) {
+document.getElementById('historyBox').classList.remove('show');
+return;
+}
+const grid = document.getElementById('historyGrid');
+grid.innerHTML = rooms.map(r=>`<div class="history-item" data-url="${esc(r.url)}"><img src="${esc(r.url)}" alt="之前上传的客厅照"></div>`).join('');
+document.getElementById('historyBox').classList.add('show');
+}
 document.getElementById('historyGrid').addEventListener('click', e => {
-  const item = e.target.closest('.history-item');
-  if (item) pickHistory(item.dataset.url, item);
+const item = e.target.closest('.history-item');
+if (item) pickHistory(item.dataset.url, item);
 });
-
 function pickHistory(url, el) {
-  SELECTED_ROOM_FILE = null;
-  SELECTED_ROOM_URL = url;
-  document.getElementById('roomPreview').src = url;
-  document.getElementById('roomPreview').style.display = 'block';
-  document.getElementById('roomField').querySelector('.label').textContent = '已选历史照片';
-  document.querySelectorAll('.history-item').forEach(h=>h.classList.remove('selected'));
-  el.classList.add('selected');
+SELECTED_ROOM_FILE = null;
+SELECTED_ROOM_URL = url;
+document.getElementById('roomPreview').src = url;
+document.getElementById('roomPreview').style.display = 'block';
+document.getElementById('roomField').querySelector('.label').textContent = '已选历史照片';
+document.querySelectorAll('.history-item').forEach(h=>h.classList.remove('selected'));
+el.classList.add('selected');
+document.getElementById('useDefaultBtn').classList.remove('active');
 }
-
 document.querySelector('input[name="phone"]').addEventListener('input', e=>{
-  const phone = e.target.value.replace(/\D/g, '').slice(0, 11);
-  e.target.value = phone;
-  if (phone.length === 11) loadHistory(phone);
+const phone = e.target.value.replace(/\D/g, '').slice(0, 11);
+e.target.value = phone;
+if (phone.length === 11) loadHistory(phone);
 });
-
-// 提示词模式切换
 document.getElementById('presetSelect').addEventListener('change', e=>{
-  const ta = document.getElementById('customPrompt');
-  ta.style.display = e.target.value === 'custom' ? 'block' : 'none';
+document.getElementById('customPrompt').style.display = e.target.value === 'custom' ? 'block' : 'none';
 });
-// 默认房间图（按品类）：无上传也能体验。sofa→客厅图，bed→卧室图
 const DEFAULT_ROOM_URL = '/images/default-room.jpg';
-// 默认房间图是否真的存在（探测一次缓存，见决策 4 兜底）
 const roomImageCache = new Map();
 function catById(id) { return CATEGORIES.find(c => c.id === id) || {}; }
 function currentDefaultRoom() {
-  if (SELECTED_CATEGORY) {
-    const cat = catById(SELECTED_CATEGORY);
-    if (cat.defaultRoom) return cat.defaultRoom;
-  }
-  return DEFAULT_ROOM_URL;
+if (SELECTED_CATEGORY) {
+const cat = catById(SELECTED_CATEGORY);
+if (cat.defaultRoom) return cat.defaultRoom;
+}
+return DEFAULT_ROOM_URL;
 }
 function updateDefaultRoomLabel() {
-  const cat = SELECTED_CATEGORY ? catById(SELECTED_CATEGORY) : null;
-  const room = cat && cat.room ? cat.room : '房间';
-  const btn = document.getElementById('useDefaultBtn');
-  const lbl = document.getElementById('defaultBtnLabel');
-  if (!btn || !lbl) return;
-  // 决策 4 兜底：品类配了 defaultRoom 但图不在（如 default-room-bed.jpg 未到位）→
-  // 禁用"用默认图体验"，改成引导上传自家照片；上传主路径完全不受影响
-  const want = cat && cat.defaultRoom ? cat.defaultRoom : '';
-  const apply = (ok, text) => {
-    btn.disabled = !ok;
-    btn.classList.toggle('unavailable', !ok);
-    lbl.textContent = text;
-  };
-  if (!want) return apply(true, `🪄 没有照片？用默认${room}图体验一下`);
-  const labelFor = ok => ok
-    ? `🪄 没有照片？用默认${room}图体验一下`
-    : `📷 请上传您家的${room}照片（暂无默认${room}图）`;
-  const hit = roomImageCache.get(want);
-  if (hit !== undefined) return apply(hit, labelFor(hit));
-  apply(false, '正在检查默认图…');
-  const probe = new Image();
-  probe.onload = () => { roomImageCache.set(want, true); apply(true, labelFor(true)); };
-  probe.onerror = () => { roomImageCache.set(want, false); apply(false, labelFor(false)); };
-  probe.src = want;
+const cat = SELECTED_CATEGORY ? catById(SELECTED_CATEGORY) : null;
+const room = cat && cat.room ? cat.room : '房间';
+const btn = document.getElementById('useDefaultBtn');
+const lbl = document.getElementById('defaultBtnLabel');
+if (!btn || !lbl) return;
+const want = cat && cat.defaultRoom ? cat.defaultRoom : '';
+const apply = (ok, text) => {
+btn.disabled = !ok;
+btn.classList.toggle('unavailable', !ok);
+lbl.textContent = text;
+};
+if (!want) return apply(true, `没有照片？用默认${room}图体验一下`);
+const labelFor = ok => ok
+? `没有照片？用默认${room}图体验一下`
+: `请上传您家的${room}照片（暂无默认${room}图）`;
+const hit = roomImageCache.get(want);
+if (hit !== undefined) return apply(hit, labelFor(hit));
+apply(false, '正在检查示例房间图…');
+const probe = new Image();
+probe.onload = () => { roomImageCache.set(want, true); apply(true, labelFor(true)); };
+probe.onerror = () => { roomImageCache.set(want, false); apply(false, labelFor(false)); };
+probe.src = want;
 }
 document.getElementById('useDefaultBtn').addEventListener('click', () => {
-  SELECTED_ROOM_FILE = null;
-  SELECTED_ROOM_URL = currentDefaultRoom();
-  document.getElementById('roomPreview').src = SELECTED_ROOM_URL;
-  document.getElementById('roomPreview').style.display = 'block';
-  const cat = SELECTED_CATEGORY ? catById(SELECTED_CATEGORY) : null;
-  document.getElementById('roomField').querySelector('.label').textContent = `✓ 已选默认${cat && cat.room ? cat.room : '房间'}图`;
-  document.getElementById('useDefaultBtn').classList.add('active');
-  document.querySelectorAll('.history-item').forEach(h=>h.classList.remove('selected'));
+SELECTED_ROOM_FILE = null;
+SELECTED_ROOM_URL = currentDefaultRoom();
+document.getElementById('roomPreview').src = SELECTED_ROOM_URL;
+document.getElementById('roomPreview').style.display = 'block';
+const cat = SELECTED_CATEGORY ? catById(SELECTED_CATEGORY) : null;
+document.getElementById('roomField').querySelector('.label').textContent = `已选默认${cat && cat.room ? cat.room : '房间'}图`;
+document.getElementById('useDefaultBtn').classList.add('active');
+document.querySelectorAll('.history-item').forEach(h=>h.classList.remove('selected'));
 });
-
-// 文件选择时清掉默认状态
-document.querySelector('input[name="room"]').addEventListener('change', () => {
-  document.getElementById('useDefaultBtn').classList.remove('active');
-});
-
 // ===== 提交生成 =====
 document.getElementById('tryonForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  if (!SELECTED_PRODUCT) { alert('请先选一款家具'); return; }
-  // 没选图也支持用默认图；但默认图本身缺失时（决策 4）不能硬发，引导顾客先上传自家照片
-  if (!SELECTED_ROOM_FILE && !SELECTED_ROOM_URL) {
-    const dr = currentDefaultRoom();
-    if (roomImageCache.get(dr) === false) {
-      const room = (SELECTED_CATEGORY && catById(SELECTED_CATEGORY).room) || '房间';
-      alert(`请您先上传一张家里的${room}照片（暂时没有默认${room}图）`);
-      document.getElementById('roomField').scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return;
-    }
-    SELECTED_ROOM_URL = dr;
-  }
-
-  const phone = document.querySelector('input[name="phone"]').value.trim();
-
-  // 功能开关：试摆是否要求手机号（data/feature-flags.json）
-  if (FEATURE_FLAGS.tryonRequirePhone && !phone) {
-    const msg = FEATURE_FLAGS.tryonRequirePhoneMessage || '请先填手机号再试摆';
-    const phoneInput = document.getElementById('phoneInput');
-    phoneInput.focus();
-    phoneInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    // 红框闪烁一下提示
-    phoneInput.style.borderColor = 'var(--red, #d94f3e)';
-    phoneInput.style.transition = 'border-color .2s';
-    setTimeout(() => { phoneInput.style.borderColor = ''; }, 1200);
-    alert(msg);
-    return;
-  }
-
-  // 判断登录态：登录用原路径，未登录用匿名端点
-  let loggedIn = false;
-  try {
-    const meR = await fetch('/api/auth/me');
-    const meD = await meR.json();
-    loggedIn = !!(meD.success && meD.data && meD.data.user && meD.data.user.id !== 'admin');
-  } catch (_) { /* ignore */ }
-
-  const fd = new FormData();
-  fd.append('productId', SELECTED_PRODUCT);
-  const presetVal = document.getElementById('presetSelect').value;
-  if (presetVal === 'custom') {
-    const cp = document.getElementById('customPrompt').value.trim();
-    if (cp) fd.append('prompt', cp);
-  } else {
-    fd.append('preset', presetVal);
-  }
-
-  const submitBtn = document.getElementById('submitBtn');
-  submitBtn.disabled = true;
-  submitBtn.innerHTML = '生成中… <span class="eta">已用 0.0 秒</span>';
-
-  const resultBox = document.getElementById('tryonResult');
-  resultBox.innerHTML = `
-    <div class="state">
-      <div class="spinner"></div>
-      <div class="state-title">正在合成...</div>
-      <div class="state-time">AI 把家具"摆"进你家 · 约 ${ETA_SECONDS} 秒</div>
-    </div>`;
-
-  const bigTimer = document.getElementById('bigTimer');
-  const bigTimerNum = document.getElementById('bigTimerNum');
-  bigTimer.classList.add('active');
-  bigTimerNum.textContent = '0.0';
-
-  const t0 = Date.now();
-  const timer = setInterval(()=>{
-    const sec = (Date.now()-t0)/1000;
-    submitBtn.querySelector('.eta').textContent = `已用 ${sec.toFixed(1)} 秒`;
-    bigTimerNum.textContent = sec.toFixed(1);
-  }, 100);
-
-  try {
-    let resp;
-    if (loggedIn) {
-      // 登录用户走原路径
-      if (SELECTED_ROOM_FILE) {
-        fd.append('room', SELECTED_ROOM_FILE);
-        // ai-custom 需 sofa 图：补上当前选中商品主图（此前登录上传分支漏传导致必 400）
-        const prod = PRODUCTS.find(p => p.id === SELECTED_PRODUCT);
-        if (prod && prod.image) {
-          try {
-            const ir = await fetch(prod.image);
-            const ib = await ir.blob();
-            fd.append('sofa', new File([ib], 'product.jpg', { type: ib.type || 'image/jpeg' }));
-          } catch (e) { /* 交给后端明确报错 */ }
-        }
-        resp = await fetch('/api/tryon/ai-custom', { method: 'POST', body: fd });
-      } else {
-        resp = await fetch('/api/tryon/ai-history', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            productId: SELECTED_PRODUCT,
-            roomUrl: SELECTED_ROOM_URL,
-            phone,
-            preset: presetVal,
-            customPrompt: presetVal === 'custom' ? document.getElementById('customPrompt').value.trim() : '',
-          }),
-        });
-      }
-    } else {
-      // 匿名用户 → ai-anon（multipart，room 直接传 file；默认图/历史图则先 fetch 转 blob）
-      let roomFile = SELECTED_ROOM_FILE;
-      if (!roomFile && SELECTED_ROOM_URL) {
-        try {
-          const r = await fetch(SELECTED_ROOM_URL);
-          const blob = await r.blob();
-          roomFile = new File([blob], 'room.jpg', { type: blob.type || 'image/jpeg' });
-        } catch (err) {
-          throw new Error('拉取默认/历史客厅图失败');
-        }
-      }
-      if (!roomFile) throw new Error('请上传客厅照片');
-      fd.append('room', roomFile);
-      resp = await fetch('/api/tryon/ai-anon', { method: 'POST', body: fd });
-    }
-    clearInterval(timer);
-    bigTimer.classList.remove('active');
-    const sec = (Date.now()-t0)/1000;
-    const data = await resp.json();
-    if (!data.success) {
-      const err = new Error(data.error || '生成失败');
-      err.status = resp.status;
-      throw err;
-    }
-    // 登录用户才记录历史（匿名不写 uploads.json）
-    if (loggedIn) {
-      showResult(data.data, sec, phone);
-    } else {
-      showAnonResult(data.data, sec);
-    }
-  } catch (err) {
-    clearInterval(timer);
-    bigTimer.classList.remove('active');
-    const resultBox = document.getElementById('tryonResult');
-    if (err.status === 429 || /登录/.test(err.message)) {
-      resultBox.innerHTML = `
-        <div class="state" style="padding:40px 20px">
-          <div style="font-size:48px;margin-bottom:12px">🔐</div>
-          <div class="state-title">${esc(err.message)}</div>
-          <div class="state-time">登录后可无限次试摆</div>
-          <div style="margin-top:24px;display:flex;gap:10px;flex-direction:column">
-            <a href="/login" style="padding:18px;background:var(--paper);color:var(--coffee);font-weight:800;text-decoration:none;letter-spacing:.05em">📲 顾客登录（手机号 + 验证码）</a>
-            <a href="/admin/login" style="padding:14px;background:transparent;color:var(--paper);border:1px solid var(--paper);font-weight:700;text-decoration:none">🛠️ 店员后台登录</a>
-          </div>
-        </div>`;
-    } else {
-      resultBox.innerHTML = `<div class="state"><div style="font-size:48px">⚠️</div><div class="state-title">${esc(err.message)}</div><div class="state-time">换个照片再试？</div></div>`;
-    }
-  } finally {
-    submitBtn.disabled = false;
-    submitBtn.innerHTML = '立即生成 <span class="eta">· 约 60 秒</span>';
-  }
+e.preventDefault();
+if (!SELECTED_PRODUCT) { alert('请先选一款家具'); return; }
+if (!SELECTED_ROOM_FILE && !SELECTED_ROOM_URL) {
+const dr = currentDefaultRoom();
+if (roomImageCache.get(dr) === false) {
+const room = (SELECTED_CATEGORY && catById(SELECTED_CATEGORY).room) || '房间';
+alert(`请您先上传一张家里的${room}照片（暂时没有默认${room}图）`);
+document.getElementById('roomField').scrollIntoView({ behavior: 'smooth', block: 'center' });
+return;
+}
+SELECTED_ROOM_URL = dr;
+}
+const phone = document.querySelector('input[name="phone"]').value.trim();
+if (FEATURE_FLAGS.tryonRequirePhone && !phone) {
+const msg = FEATURE_FLAGS.tryonRequirePhoneMessage || '请先填手机号再试摆';
+const phoneInput = document.getElementById('phoneInput');
+phoneInput.focus();
+phoneInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+phoneInput.style.borderColor = 'var(--seal)';
+phoneInput.style.transition = 'border-color .2s';
+setTimeout(() => { phoneInput.style.borderColor = ''; }, 1200);
+alert(msg);
+return;
+}
+let loggedIn = false;
+try {
+const meR = await fetch('/api/auth/me');
+const meD = await meR.json();
+loggedIn = !!(meD.success && meD.data && meD.data.user && meD.data.user.id !== 'admin');
+} catch (_) {}
+const fd = new FormData();
+fd.append('productId', SELECTED_PRODUCT);
+const presetVal = document.getElementById('presetSelect').value;
+if (presetVal === 'custom') {
+const cp = document.getElementById('customPrompt').value.trim();
+if (cp) fd.append('prompt', cp);
+} else {
+fd.append('preset', presetVal);
+}
+const submitBtn = document.getElementById('submitBtn');
+submitBtn.disabled = true;
+submitBtn.innerHTML = '生成中… <span class="eta">已用 0.0 秒</span>';
+const resultBox = document.getElementById('tryonResult');
+resultBox.innerHTML = `
+<div class="state">
+<div class="spinner"></div>
+<div class="state-title">正在静心合景…</div>
+<div class="state-time">正在将家具摆进您的空间 · 约 ${ETA_SECONDS} 秒</div>
+</div>`;
+const bigTimer = document.getElementById('bigTimer');
+const bigTimerNum = document.getElementById('bigTimerNum');
+bigTimer.classList.add('active');
+bigTimerNum.textContent = '0.0';
+const t0 = Date.now();
+const timer = setInterval(()=>{
+const sec = (Date.now()-t0)/1000;
+const etaEl = submitBtn.querySelector('.eta');
+if (etaEl) etaEl.textContent = `已用 ${sec.toFixed(1)} 秒`;
+bigTimerNum.textContent = sec.toFixed(1);
+}, 100);
+try {
+let resp;
+if (loggedIn) {
+if (SELECTED_ROOM_FILE) {
+fd.append('room', SELECTED_ROOM_FILE);
+const prod = PRODUCTS.find(p => p.id === SELECTED_PRODUCT);
+if (prod && prod.image) {
+try {
+const ir = await fetch(prod.image);
+const ib = await ir.blob();
+fd.append('sofa', new File([ib], 'product.jpg', { type: ib.type || 'image/jpeg' }));
+} catch (_) {}
+}
+resp = await fetch('/api/tryon/ai-custom', { method: 'POST', body: fd });
+} else {
+resp = await fetch('/api/tryon/ai-history', {
+method: 'POST',
+headers: { 'Content-Type': 'application/json' },
+body: JSON.stringify({
+productId: SELECTED_PRODUCT,
+roomUrl: SELECTED_ROOM_URL,
+phone,
+preset: presetVal,
+customPrompt: presetVal === 'custom' ? document.getElementById('customPrompt').value.trim() : '',
+}),
 });
-
-// 合成彻底失败时的展示。⚠️ 不能把后端 aiError 原文直接吐给顾客：
-// 三级兜底全挂时后端抛的是英文技术文案「AI upstream failed and no fallback image available」，
-// 而这一刻恰恰是他最需要「打给店里」的时候（CLAUDE.md §13：打给店里是老人卡住时的最终解法）。
-// 所以固定渲染人话 + 大号拨号按钮，原文折进 <details> 只给排查用。
+}
+} else {
+let roomFile = SELECTED_ROOM_FILE;
+if (!roomFile && SELECTED_ROOM_URL) {
+try {
+const r = await fetch(SELECTED_ROOM_URL);
+const blob = await r.blob();
+roomFile = new File([blob], 'room.jpg', { type: blob.type || 'image/jpeg' });
+} catch (_) {
+throw new Error('拉取默认或历史房间图失败');
+}
+}
+if (!roomFile) throw new Error('请上传房间照片');
+fd.append('room', roomFile);
+resp = await fetch('/api/tryon/ai-anon', { method: 'POST', body: fd });
+}
+clearInterval(timer);
+bigTimer.classList.remove('active');
+const sec = (Date.now()-t0)/1000;
+const data = await resp.json();
+if (!data.success) {
+const err = new Error(data.error || '生成失败');
+err.status = resp.status;
+throw err;
+}
+if (loggedIn) { showResult(data.data, sec, phone); }
+else { showAnonResult(data.data, sec); }
+} catch (err) {
+clearInterval(timer);
+bigTimer.classList.remove('active');
+const resultBox = document.getElementById('tryonResult');
+if (err.status === 429 || /登录/.test(err.message)) {
+resultBox.innerHTML = `
+<div class="state">
+<div class="state-ico"><svg class="ico ico-lg" aria-hidden="true"><use href="#i-lock"/></svg></div>
+<div class="state-title">${esc(err.message)}</div>
+<div class="state-time">登录后可保存房间历史并继续无限次试摆</div>
+<div class="actions" style="margin-top:20px">
+<a href="/login">顾客登录（手机号验证）</a>
+<a href="/studio" class="ghost">商家工作台</a>
+</div>
+</div>`;
+} else {
+const rawMsg = String(err.message || '');
+const isTech = /fetch|upstream|JSON|timeout|network|^[A-Za-z0-9\s:._/-]+$/i.test(rawMsg);
+if (isTech) console.warn('[tryon] request error:', rawMsg);
+const displayMsg = isTech || !rawMsg ? '这次没合成出来，网络暂时不太稳' : rawMsg;
+resultBox.innerHTML = `
+<div class="state" data-err="${esc(rawMsg)}">
+<div class="state-title">${esc(displayMsg)}</div>
+<div class="state-time">可换一张光线明亮的照片再试，或直接致电门店由店员协助</div>
+<a href="tel:13359140982" class="fail-dial-btn">
+<svg class="ico ico-sm" aria-hidden="true"><use href="#i-phone"/></svg>
+<span>打给店里 13359140982</span>
+</a>
+</div>`;
+}
+} finally {
+submitBtn.disabled = false;
+submitBtn.innerHTML = '立即生成 <span class="eta">· 约 60 秒</span>';
+}
+});
 function showComposeFailure(aiError) {
-  const box = document.getElementById('tryonResult');
-  const raw = String(aiError || '').trim();
-  box.innerHTML = `
-    <div class="state">
-      <div class="state-title">这次没合成出来</div>
-      <div class="state-time">照片可能太暗或不完整，换一张再试试；也可以直接打给店里，我们帮您摆。</div>
-      <a href="tel:13359140982" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;
-         margin-top:12px;min-height:52px;padding:12px 26px;border-radius:10px;background:#3a2818;color:#faf6ef;
-         font-size:1.15rem;font-weight:800;text-decoration:none;">📞 打给店里 13359140982</a>
-      ${raw ? `<details style="margin-top:12px;font-size:.75rem;opacity:.55;text-align:left">
-        <summary style="cursor:pointer">技术详情（排查用）</summary>
-        <div style="margin-top:6px;word-break:break-all">${esc(raw)}</div>
-      </details>` : ''}
-    </div>`;
+const box = document.getElementById('tryonResult');
+const raw = String(aiError || '').trim();
+if (raw) console.warn('[tryon] compose failed:', raw);
+box.innerHTML = `
+<div class="state" data-err="${esc(raw)}">
+<div class="state-title">这次没合成出来</div>
+<div class="state-time">照片可能偏暗或不完整，换一张再试试；也可以直接打给店里，我们帮您摆。</div>
+<a href="tel:13359140982" class="fail-dial-btn">
+<svg class="ico ico-sm" aria-hidden="true"><use href="#i-phone"/></svg>
+<span>打给店里 13359140982</span>
+</a>
+</div>`;
 }
-
+function formatProductLabel(product) {
+return [product && product.name, product && product.subtitle].filter(Boolean).map(esc).join(' · ');
+}
 function showAnonResult(d, sec) {
-  const url = d.compositionUrl || (d.compositionBase64 ? d.compositionBase64 : null);
-  const resultBox = document.getElementById('tryonResult');
-  if (!url) {
-    showComposeFailure(d.aiError);
-    return;
-  }
-  const product = d.product || {};
-  const banner = renderDemoBanner(d.demoType);
-  resultBox.innerHTML = `
-    ${banner}
-    <img src="${esc(url)}" class="preview-img" alt="合成结果">
-    <div class="meta">
-      <strong>匿名体验 · 用时 ${sec.toFixed(1)} 秒</strong>
-      ${esc(product.name)} · ${esc(product.subtitle)}
-      <div style="margin-top:10px;font-size:.8rem;opacity:.7">登录后可保存历史 + 无限次数</div>
-    </div>
-    <div class="actions">
-      <button onclick="regenerate()">↻ 重新生成</button>
-      <a href="/login">📲 登录</a>
-    </div>`;
+const url = d.compositionUrl || (d.compositionBase64 ? d.compositionBase64 : null);
+const resultBox = document.getElementById('tryonResult');
+if (!url) { showComposeFailure(d.aiError); return; }
+const product = d.product || {};
+const banner = renderDemoBanner(d.demoType);
+resultBox.innerHTML = `
+${banner}
+<img src="${esc(url)}" class="preview-img" alt="合成结果">
+<div class="meta">
+<strong class="tnum">匿名体验 · 用时 ${sec.toFixed(1)} 秒</strong>
+${formatProductLabel(product)}
+<div style="margin-top:6px;font-size:.78rem;color:var(--tw)">登录后可保存历史照片并继续试摆</div>
+</div>
+<div class="actions">
+<button type="button" class="ghost" onclick="regenerate()"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-refresh"/></svg><span>重新生成</span></button>
+<a href="/login">登录保存方案</a>
+</div>`;
 }
-
 function showResult(d, sec, phone) {
-  const url = d.compositionUrl;
-  const resultBox = document.getElementById('tryonResult');
-  if (!url) {
-    showComposeFailure(d.aiError);
-    return;
-  }
-  fetch('/api/upload/room', { method:'POST', body: (()=>{
-    const f = new FormData();
-    if (SELECTED_ROOM_FILE) f.append('file', SELECTED_ROOM_FILE);
-    else f.append('url', SELECTED_ROOM_URL);
-    f.append('phone', phone||'');
-    f.append('productId', SELECTED_PRODUCT||'');
-    return f;
-  })()}).catch(()=>{});
-  const product = d.product || PRODUCTS.find(p=>p.id===SELECTED_PRODUCT) || {};
-  const banner = renderDemoBanner(d.demoType);
-  resultBox.innerHTML = `
-    ${banner}
-    <img src="${esc(url)}" class="preview-img" alt="合成结果">
-    <div class="meta">
-      <strong>已生成 · 用时 ${sec.toFixed(1)} 秒</strong>
-      ${esc(product.name)} · ${esc(product.subtitle)}
-    </div>
-    <div class="actions">
-      <button onclick="regenerate()">↻ 重新生成</button>
-      <a href="tel:13359140982">📞 到店咨询</a>
-    </div>`;
+const url = d.compositionUrl;
+const resultBox = document.getElementById('tryonResult');
+if (!url) { showComposeFailure(d.aiError); return; }
+fetch('/api/upload/room', { method:'POST', body: (()=>{
+const f = new FormData();
+if (SELECTED_ROOM_FILE) f.append('file', SELECTED_ROOM_FILE);
+else f.append('url', SELECTED_ROOM_URL);
+f.append('phone', phone||'');
+f.append('productId', SELECTED_PRODUCT||'');
+return f;
+})()}).catch(()=>{});
+const product = d.product || PRODUCTS.find(p=>p.id===SELECTED_PRODUCT) || {};
+const banner = renderDemoBanner(d.demoType);
+resultBox.innerHTML = `
+${banner}
+<img src="${esc(url)}" class="preview-img" alt="合成结果">
+<div class="meta">
+<strong class="tnum">已生成 · 用时 ${sec.toFixed(1)} 秒</strong>
+${formatProductLabel(product)}
+</div>
+<div class="actions">
+<button type="button" class="ghost" onclick="regenerate()"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-refresh"/></svg><span>重新生成</span></button>
+<a href="tel:13359140982"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-phone"/></svg><span>到店咨询</span></a>
+</div>`;
 }
-
-// demoType 不是 ai-composition 时显示提示横幅
 function renderDemoBanner(demoType) {
-  if (!demoType || demoType === 'ai-composition') return '';
-  const map = {
-    'pollinations':       { text: '✨ Pollinations.ai 生成的合成预览（非 gpt-image-2，但确实是 AI 合成）', tone: 'good' },
-    'step-image':         { text: '✨ 阶跃 Step 模型生成的合成图（step-image-edit-2）', tone: 'good' },
-    'cached-composition': { text: '⚠️ AI 暂不可用，这是历史合成图（用过的真实效果）', tone: 'warn' },
-    'side-by-side':       { text: '⚠️ AI 暂不可用，左边是您的客厅原图，右边是新沙发预览（不是合成图）', tone: 'warn' },
-    'product-image':      { text: '⚠️ AI 暂不可用，仅展示商品原图', tone: 'warn' },
-  };
-  const b = map[demoType] || { text: '⚠️ AI 暂不可用', tone: 'warn' };
-  const bg = b.tone === 'good' ? '#e8f5e9' : '#fff4e0';
-  const color = b.tone === 'good' ? '#1f7a3a' : '#7a3a18';
-  const border = b.tone === 'good' ? '#1f7a3a' : '#d94f3e';
-  return `<div style="background:${bg};border:1px solid ${border};border-radius:8px;padding:10px 14px;margin-bottom:12px;color:${color};font-size:.95rem;font-weight:600">${b.text}</div>`;
+if (!demoType || demoType === 'ai-composition') return '';
+const map = {
+'pollinations':       { text: '已生成实景合成预览（备用图像引擎）', tone: 'good' },
+'step-image':         { text: '已由阶跃图像模型完成实景合成', tone: 'good' },
+'cached-composition': { text: 'AI 暂不可用，以下为同款历史实景合成参考', tone: 'warn' },
+'side-by-side':       { text: 'AI 暂不可用，当前为您的空间原图与家具实拍对照预览', tone: 'warn' },
+'product-image':      { text: 'AI 暂不可用，当前仅展示家具实拍原图', tone: 'warn' },
+};
+const b = map[demoType] || { text: 'AI 暂不可用，请稍后重试或致电门店', tone: 'warn' };
+const cls = b.tone === 'good' ? 'demo-banner demo-banner--good' : 'demo-banner demo-banner--warn';
+return `<div class="${cls}">${esc(b.text)}</div>`;
 }
-
 function regenerate() {
-  document.getElementById('tryonForm').dispatchEvent(new Event('submit', {cancelable: true}));
+document.getElementById('tryonForm').dispatchEvent(new Event('submit', {cancelable: true}));
 }
-
-// 功能开关（从 /api/feature-flags 拉取；fetch 失败时默认全部 false）
 let FEATURE_FLAGS = { tryonRequirePhone: false, tryonRequirePhoneMessage: '' };
 fetch('/api/feature-flags').then(r=>r.json()).then(d=>{
-  if (d.success && d.data) FEATURE_FLAGS = d.data;
-  // 如果要求手机号，更新 placeholder + label 提示
-  if (FEATURE_FLAGS.tryonRequirePhone) {
-    const input = document.getElementById('phoneInput');
-    if (input) { input.placeholder = '必填：11位手机号（联系您看效果）'; input.required = true; }
-    const hint = document.querySelector('input[name="phone"]')?.previousElementSibling?.querySelector('.hint');
-    if (hint) hint.textContent = '必填';
-  }
+if (d.success && d.data) FEATURE_FLAGS = d.data;
+if (FEATURE_FLAGS.tryonRequirePhone) {
+const input = document.getElementById('phoneInput');
+if (input) { input.placeholder = '必填：11 位手机号（联系您看效果）'; input.required = true; }
+const hint = document.querySelector('input[name="phone"]')?.previousElementSibling?.querySelector('.hint');
+if (hint) hint.textContent = '必填';
+}
 }).catch(()=>{});
-
-// 初始化
 loadProducts();
-
-// 已登录 → "我的"；未登录 → "登录"
 fetch('/api/auth/me').then(r=>r.json()).then(d=>{
-  const tab=document.getElementById('nav-me-tab');
-  if(tab && d.success && d.data && d.data.user && d.data.user.id !== 'admin'){
-    tab.href='/my-orders';
-    tab.querySelector('span:last-child').textContent='我的';
-  }
+const ok = d.success && d.data && d.data.user && d.data.user.id !== 'admin';
+if (!ok) return;
+const tab = document.getElementById('nav-me-tab');
+if (tab) {
+tab.href = '/my-orders';
+const lastSpan = tab.querySelector('span:last-child');
+if (lastSpan) lastSpan.textContent = '我的';
+}
+const topMe = document.getElementById('nav-me');
+if (topMe) {
+topMe.href = '/my-orders';
+topMe.textContent = '我的';
+topMe.setAttribute('aria-label', '我的订单');
+}
 }).catch(()=>{});
-
-// ===== AI 语音导购 · 实时通话模式（stepaudio-2.5-realtime，类豆包连续对话） =====
-// 点一下话筒 = 接通；之后免提连续对话：说完自动回答、回答完自动继续听、说话可随时打断；再点一下 = 挂断
-let rtWs = null;              // 通话 WebSocket
-let rtState = 'idle';         // idle | listening | thinking | speaking
-let rtStream = null;
-let rtCtx = null;             // 录音用 AudioContext
-let rtProcessor = null;
-let rtBuf = [];               // 待处理 Float32 采样
-let rtSendTimer = null;
-let rtPlaying = false;
-let rtPlayCtx = null;         // 播放用 AudioContext
-let rtNextPlayAt = 0;
-let rtCallTimer = null;       // 通话时长保护
-// 客户端能量 VAD（自动断句 + 打断检测）
-let rtNoise = 0.005;          // 滚动噪声底（RMS）
-let rtSpeechMs = 0;           // 累计检测到说话的毫秒数
-let rtSilentMs = 0;           // 说完后连续静音毫秒数
-let rtListenStart = 0;
-let rtTurnSeq = 0;            // 话轮序号：区分新回答与打断后的迟到事件
-let rtNoSpeechHinted = false; // "没听到"提示只发一次
-let rtStarting = false;       // 接通过程防重入（快速连点）
-let rtInputRate = 16000;      // 实际输入采样率（建管线时记录）
-let rtLastAudioUrl = null;    // 回退模式用
-
-const RT_MAX_CALL_MS = 3 * 60 * 1000; // 单次通话上限，防刷
-
-function rtSetStatus(t){ setVoiceStatus(t); }
-function rtSetMicIcon(icon){ document.getElementById('voiceMic').textContent = icon; }
-
-// ===== 文字版对话记录（参考 OpenAI Realtime Console：语音之外保留完整转写，方便回看） =====
-let rtCurGuideBubble = null;  // 当前正在流式追加的导购气泡
-function voiceChatShow(){ document.getElementById('voiceChat').classList.add('open'); }
-function voiceChatClear(){
-  document.getElementById('voiceChat').innerHTML = '';
-  rtCurGuideBubble = null;
-  voiceChatShow();
-}
-function voiceChatScroll(){
-  const c = document.getElementById('voiceChat');
-  c.scrollTop = c.scrollHeight;
-}
-function voiceAddBubble(role, text){
-  voiceChatShow();
-  const b = document.createElement('div');
-  b.className = 'bubble ' + role;
-  b.textContent = text || '';
-  document.getElementById('voiceChat').appendChild(b);
-  voiceChatScroll();
-  return b;
-}
-
-function rtAppendReply(t){
-  if (!rtCurGuideBubble || !rtCurGuideBubble.isConnected) rtCurGuideBubble = voiceAddBubble('guide', '');
-  rtCurGuideBubble.textContent += t;
-  voiceChatScroll();
-}
-
-// —— 播放：把 base64 pcm16@16k 增量排进 AudioContext 队列 ——
-function rtPlayChunk(b64){
-  if (!rtPlayCtx) rtPlayCtx = new (window.AudioContext || window.webkitAudioContext)();
-  if (rtPlayCtx.state === 'suspended') rtPlayCtx.resume();
-  const bin = atob(b64);
-  const i16 = new Int16Array(bin.length / 2);
-  for (let i = 0; i < i16.length; i++) i16[i] = (bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8)) << 16 >> 16;
-  const f32 = new Float32Array(i16.length);
-  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
-  const buf = rtPlayCtx.createBuffer(1, f32.length, 16000);
-  buf.copyToChannel(f32, 0);
-  const src = rtPlayCtx.createBufferSource();
-  src.buffer = buf;
-  src.connect(rtPlayCtx.destination);
-  const now = rtPlayCtx.currentTime;
-  rtNextPlayAt = Math.max(rtNextPlayAt, now + 0.05);
-  src.start(rtNextPlayAt);
-  src.onended = () => { if (rtPlayCtx && rtNextPlayAt <= rtPlayCtx.currentTime + 0.05) rtPlaying = false; };
-  rtNextPlayAt += buf.duration;
-  rtPlaying = true;
-}
-function rtStopPlayback(){
-  if (rtPlayCtx) { rtPlayCtx.close().catch(()=>{}); rtPlayCtx = null; }
-  rtNextPlayAt = 0; rtPlaying = false;
-}
-
-function rtResetVad(){
-  rtNoise = 0.005; rtSpeechMs = 0; rtSilentMs = 0; rtListenStart = Date.now();
-}
-
-// —— 每 100ms：混平采样 → 能量 VAD →（listening 态）推流 ——
-function rtSendAudio(){
-  if (!rtBuf.length) return;
-  const flat = rtBuf;
-  rtBuf = [];
-  const total = flat.reduce((n,c)=>n+c.length, 0);
-  const mono = new Float32Array(total);
-  let off = 0;
-  for (const c of flat){ mono.set(c, off); off += c.length; }
-
-  // 能量 VAD：说话=能量超过 噪声底×3.5 且不低于 0.018
-  let sum = 0;
-  for (let i = 0; i < mono.length; i++) sum += mono[i] * mono[i];
-  const rms = Math.sqrt(sum / mono.length);
-  const chunkMs = (mono.length / rtInputRate) * 1000;
-  if (rms < rtNoise * 1.5) rtNoise = rtNoise * 0.9 + rms * 0.1; // 静音段缓慢跟踪噪声底
-  const isSpeech = rms > Math.max(rtNoise * 3.5, 0.018);
-  if (isSpeech) { rtSpeechMs += chunkMs; rtSilentMs = 0; }
-  else if (rtSpeechMs > 0) { rtSilentMs += chunkMs; }
-
-  if (rtState === 'listening') {
-    // 说完（说过 >600ms 后静音 ≥900ms）→ 自动提交
-    if (rtSpeechMs > 600 && rtSilentMs >= 900) { rtEndTurn(); return; }
-    // 一直没说话 → 只提示一次，不退出通话
-    if (rtSpeechMs === 0 && Date.now() - rtListenStart > 8000) {
-      if (!rtNoSpeechHinted) { rtNoSpeechHinted = true; rtSetStatus('没听到您说话，请靠近手机说（点话筒挂断）'); }
-    }
-    // 推流
-    if (!rtWs || rtWs.readyState !== WebSocket.OPEN) return;
-    const ratio = rtCtx.sampleRate / 16000;
-    const outLen = Math.max(1, Math.floor(mono.length / ratio));
-    const i16 = new Int16Array(outLen);
-    for (let i = 0; i < outLen; i++){
-      const pos = i * ratio, i0 = Math.floor(pos), i1 = Math.min(mono.length-1, i0+1);
-      const s = Math.max(-1, Math.min(1, mono[i0] + (mono[i1]-mono[i0]) * (pos-i0)));
-      i16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-    }
-    let bin = '';
-    const u8 = new Uint8Array(i16.buffer);
-    for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-    rtWs.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: btoa(bin) }));
-  } else if (rtState === 'thinking' || rtState === 'speaking') {
-    // 打断检测：回答期间持续说话 >600ms → 掐掉回答，回到听
-    if (rtSpeechMs > 600) { rtInterrupt(); }
-  }
-}
-
-function rtSend(ev){ if (rtWs && rtWs.readyState === WebSocket.OPEN) rtWs.send(JSON.stringify(ev)); }
-
-function rtOpen(onReady, onFail){
-  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  const ws = new WebSocket(proto + location.host + '/api/voice/realtime');
-  let ready = false;
-  ws.onmessage = (m) => {
-    let ev; try { ev = JSON.parse(m.data); } catch(_) { return; }
-    switch (ev.type) {
-      case 'session.updated': if (!ready) { ready = true; if (onReady) onReady(); } break;
-      case 'response.audio.delta':
-        // 守卫：打断/挂断后在途的 delta 不播放（防幽灵语音 + 懒加载泄漏 ctx）
-        if (rtState !== 'thinking' && rtState !== 'speaking') break;
-        if (rtState === 'thinking') { rtState = 'speaking'; rtSetStatus('我在说… 您随时可以打断'); }
-        rtPlayChunk(ev.delta);
-        break;
-      case 'response.audio_transcript.delta': rtAppendReply(ev.delta); break;
-      case 'conversation.item.input_audio_transcription.completed':
-        voiceAddBubble('user', ev.transcript || '');
-        rtCurGuideBubble = null;
-        break;
-      case 'response.done': {
-        rtCurGuideBubble = null;
-        // 只处理当前话轮的 done；打断/挂断后的迟到 done 直接忽略
-        if (rtState !== 'thinking' && rtState !== 'speaking') break;
-        // 按播放队列余量延迟切回听，避免截断回复尾音
-        const seq = rtTurnSeq;
-        const delay = rtPlayCtx ? Math.max(0, (rtNextPlayAt - rtPlayCtx.currentTime) * 1000) : 0;
-        setTimeout(() => {
-          if (rtTurnSeq === seq && (rtState === 'thinking' || rtState === 'speaking')) {
-            rtStartListening('您还需要什么？请继续说');
-          }
-        }, delay + 30);
-        break;
-      }
-      case 'error': {
-        const msg = (ev.error && ev.error.message) || '连接出了点问题';
-        // 打断时 response 恰好已结束属正常竞态，不打扰用户
-        if (/no ongoing response/i.test(msg)) break;
-        rtSetStatus(msg + '，可拨打 13359140982');
-        break;
-      }
-    }
-  };
-  ws.onclose = () => {
-    if (rtWs !== ws) return;
-    rtWs = null;
-    // 握手阶段就被拒（429/503/网络）→ 走失败回调触发 legacy 回退
-    if (!ready && onFail) { onFail(); return; }
-    if (rtState !== 'idle') rtHangup('连接断开了，点话筒重新开始');
-  };
-  ws.onerror = () => {};
-  rtWs = ws;
-  ws.readyFlag = () => ready;
-  ws.onFail = onFail;
-}
-
-function rtStartListening(msg){
-  if (!rtStream) return;
-  rtStopPlayback();
-  rtState = 'listening';
-  rtResetVad();
-  document.getElementById('voiceMic').classList.add('recording');
-  rtSetStatus(msg || '请讲… 说完停一下我就回答');
-}
-
-// 说完 → 提交推理
-function rtEndTurn(){
-  if (rtState !== 'listening') return;
-  rtState = 'thinking';
-  // 关键：清掉上一轮的 VAD 残留，否则残留的 rtSpeechMs>600 会在下一 tick 触发假打断
-  rtSpeechMs = 0; rtSilentMs = 0;
-  rtNoSpeechHinted = false;
-  rtTurnSeq += 1;
-  document.getElementById('voiceMic').classList.remove('recording');
-  rtSetStatus('听清了，正在想…');
-  rtSend({ type: 'input_audio_buffer.commit' });
-  rtSend({ type: 'response.create' });
-  setTimeout(() => { if (rtState === 'thinking' && !rtPlaying) rtSetStatus('还在想… 您也可以直接拨 13359140982'); }, 10000);
-}
-
-// 打断：掐掉回答回到听
-function rtInterrupt(){
-  rtStopPlayback();
-  rtSend({ type: 'response.cancel' });
-  rtSend({ type: 'input_audio_buffer.clear' });
-  rtStartListening('好的您说，我在听');
-}
-
-// 接通 / 挂断（话筒按钮）
-async function toggleVoiceRecording(){
-  if (voiceRecording) { stopVoiceCapture(); return; } // legacy 录音中：点击=结束本次提问
-  if (rtState !== 'idle') { rtHangup('通话已结束，再点话筒重新开始'); return; }
-  if (rtStarting) return; // 接通过程防重入（长辈快速连点）
-  rtStarting = true;
-
-  try {
-    rtStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, // AEC 防自己声音触发打断
-    });
-  } catch(_) { rtStarting = false; rtSetStatus('无法使用麦克风，请检查浏览器权限，或直接拨 13359140982'); return; }
-
-  if (rtLastAudioUrl) { URL.revokeObjectURL(rtLastAudioUrl); rtLastAudioUrl = null; }
-  voiceChatClear();
-  rtSetMicIcon('⏹️');
-
-  const start = () => {
-    // 通话期间管线常开，推流与否由 rtState 决定
-    rtCtx = new (window.AudioContext || window.webkitAudioContext)();
-    rtInputRate = rtCtx.sampleRate;
-    const src = rtCtx.createMediaStreamSource(rtStream);
-    rtProcessor = rtCtx.createScriptProcessor(4096, 1, 1);
-    rtProcessor.onaudioprocess = (e) => { rtBuf.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
-    src.connect(rtProcessor); rtProcessor.connect(rtCtx.destination);
-    clearInterval(rtSendTimer);
-    rtSendTimer = setInterval(rtSendAudio, 100);
-    rtCallTimer = setTimeout(() => rtHangup('本次通话已达 3 分钟，自动挂断'), RT_MAX_CALL_MS);
-    rtStarting = false;
-    rtStartListening('请讲… 说完停一下我就回答');
-  };
-
-  const failToLegacy = () => {
-    rtStarting = false;
-    try { if (rtStream) { rtStream.getTracks().forEach(t=>t.stop()); rtStream = null; } } catch(_) {}
-    rtSetMicIcon('🎤');
-    legacyToggleVoiceRecording();
-  };
-
-  if (rtWs && rtWs.readyState === WebSocket.OPEN) { start(); return; }
-  rtSetStatus('正在接通语音导购…');
-  rtOpen(() => {
-    start();
-    // 打招呼期间不开麦收集（AEC 下顾客说话仍可打断），说完 response.done 自动进入连续听
-    rtState = 'speaking';
-    rtSetStatus('已接通，导购正在和您打招呼…');
-    rtSend({ type: 'response.create', response: { modalities: ['text','audio'], instructions: '请用一句不超过15字的简短问候欢迎顾客，例如：您好，银杏家具，想看点什么家具？' } });
-  }, failToLegacy);
-  // WS 打不开或 5 秒内未完成握手 → 回退一次性模式（用 ready 标志判断，不能用 readyState：
-  // 429/503 时 onclose 会把 rtWs 置 null，readyState 判断会永远失真）
-  setTimeout(() => {
-    if (rtState === 'idle' && rtStarting && !(rtWs && rtWs.readyFlag && rtWs.readyFlag())) {
-      if (rtWs) { try { rtWs.onFail = null; rtWs.close(); } catch(_) {} rtWs = null; }
-      failToLegacy();
-    }
-  }, 5000);
-}
-
-// 挂断
-function rtHangup(msg){
-  rtState = 'idle';
-  rtStarting = false;
-  clearInterval(rtSendTimer);
-  clearTimeout(rtCallTimer);
-  rtSend({ type: 'response.cancel' });
-  rtStopPlayback();
-  if (rtProcessor) { rtProcessor.disconnect(); rtProcessor = null; }
-  if (rtStream) { rtStream.getTracks().forEach(t=>t.stop()); rtStream = null; }
-  if (rtCtx) { rtCtx.close().catch(()=>{}); rtCtx = null; }
-  if (rtWs) { try { rtWs.close(); } catch(_){} rtWs = null; }
-  document.getElementById('voiceMic').classList.remove('recording');
-  rtSetMicIcon('🎤');
-  rtSetStatus(msg || '通话已结束，再点话筒重新开始');
-}
-
-// 切后台/锁屏：自动挂断（后台定时器被限流会破坏 VAD 时序，且持续占麦）
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && rtState !== 'idle') rtHangup('页面切到后台，通话已结束');
-  if (document.hidden && voiceRecording) stopVoiceCapture(true);
-});
-
-// ===== 一次性问答模式（回退路径：/api/voice/ask，整段 WAV 上传） =====
-let voiceStream = null;
-let voiceCtx = null;
-let voiceProcessor = null;
-let voiceChunks = [];
-let voiceRecording = false;
-let voiceMaxTimer = null;
-async function legacyToggleVoiceRecording(){
-  if (voiceRecording) { stopVoiceCapture(); return; }
-  try {
-    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch(_) {
-    setVoiceStatus('无法使用麦克风，请检查浏览器权限，或直接拨 13359140982');
-    return;
-  }
-  if (rtLastAudioUrl) { URL.revokeObjectURL(rtLastAudioUrl); rtLastAudioUrl = null; }
-
-  voiceCtx = new (window.AudioContext || window.webkitAudioContext)();
-  const src = voiceCtx.createMediaStreamSource(voiceStream);
-  voiceProcessor = voiceCtx.createScriptProcessor(4096, 1, 1);
-  voiceChunks = [];
-  voiceProcessor.onaudioprocess = (e) => {
-    if (!voiceRecording) return;
-    voiceChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-  };
-  src.connect(voiceProcessor);
-  voiceProcessor.connect(voiceCtx.destination);
-
-  voiceRecording = true;
-  document.getElementById('voiceMic').classList.add('recording');
-  setVoiceStatus('正在听您说话… 说完点一下话筒结束');
-  voiceMaxTimer = setTimeout(() => { if (voiceRecording) stopVoiceCapture(); }, 30000);
-}
-
-// 停止录音并提交一次性问答
-function stopVoiceCapture(discard){
-  voiceRecording = false;
-  clearTimeout(voiceMaxTimer);
-  const rate = voiceCtx ? voiceCtx.sampleRate : 48000;
-  if (voiceProcessor) { voiceProcessor.disconnect(); voiceProcessor = null; }
-  if (voiceStream) { voiceStream.getTracks().forEach(t=>t.stop()); voiceStream = null; }
-  if (voiceCtx) { try { voiceCtx.close(); } catch(_){} voiceCtx = null; }
-  document.getElementById('voiceMic').classList.remove('recording');
-  rtSetMicIcon('🎤');
-  const chunks = voiceChunks; voiceChunks = [];
-  if (discard) { setVoiceStatus(''); return; } // 关面板：丢弃录音，不提交
-  if (chunks.length) {
-    setVoiceStatus('正在识别…');
-    askVoiceGuide(encodeWav16k(chunks, rate));
-  } else {
-    setVoiceStatus('没有录到声音，再点一下话筒试试');
-  }
-}
-
-// ===== 通用关闭/状态 =====
-function setVoiceStatus(t){
-  document.getElementById('voiceStatus').textContent = t || '';
-}
-
-function openVoicePanel(){
-  document.getElementById('voicePanel').classList.add('open');
-}
-function closeVoicePanel(){
-  if (rtState !== 'idle' || rtWs || rtStarting) rtHangup(); // RT：彻底清理麦/ctx/定时器/WS
-  if (voiceRecording) stopVoiceCapture(true); // legacy：关面板=丢弃，不自动提交提问
-  document.getElementById('voicePanel').classList.remove('open');
-}
-
-// 任意采样率 → 16kHz 单声道 16bit WAV（服务端 ASR 直接收 wav）
-function encodeWav16k(chunks, fromRate){
-  const target = 16000;
-  const total = chunks.reduce((n,c)=>n+c.length, 0);
-  const mono = new Float32Array(total);
-  let off = 0;
-  for (const c of chunks){ mono.set(c, off); off += c.length; }
-  const ratio = fromRate / target;
-  const outLen = Math.max(1, Math.floor(mono.length / ratio));
-  const down = new Float32Array(outLen);
-  for (let i=0;i<outLen;i++){
-    const pos = i * ratio;
-    const i0 = Math.floor(pos), i1 = Math.min(mono.length-1, i0+1);
-    down[i] = mono[i0] + (mono[i1]-mono[i0]) * (pos - i0);
-  }
-  const buf = new ArrayBuffer(44 + outLen*2);
-  const v = new DataView(buf);
-  const wstr = (o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
-  wstr(0,'RIFF'); v.setUint32(4, 36+outLen*2, true); wstr(8,'WAVE');
-  wstr(12,'fmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
-  v.setUint32(24,target,true); v.setUint32(28,target*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true);
-  wstr(36,'data'); v.setUint32(40, outLen*2, true);
-  for (let i=0;i<outLen;i++){
-    const s = Math.max(-1, Math.min(1, down[i]));
-    v.setInt16(44+i*2, s<0 ? s*0x8000 : s*0x7FFF, true);
-  }
-  return new Blob([buf], { type: 'audio/wav' });
-}
-
-async function askVoiceGuide(wavBlob){
-  try {
-    const f = new FormData();
-    f.append('audio', wavBlob, 'question.wav');
-    const r = await fetch('/api/voice/ask', { method:'POST', body:f });
-    const d = await r.json().catch(()=>({}));
-    if (!r.ok || !d.success) {
-      setVoiceStatus(d.error || '语音导购暂时不可用，请拨打 13359140982');
-      return;
-    }
-    const { userText, reply, audioBase64, audioMime } = d.data || {};
-    voiceAddBubble('user', userText || '');
-    rtCurGuideBubble = voiceAddBubble('guide', reply || '');
-    setVoiceStatus('点话筒可以继续问');
-    if (audioBase64) {
-      rtLastAudioUrl = URL.createObjectURL(new Blob(
-        [Uint8Array.from(atob(audioBase64), c=>c.charCodeAt(0))],
-        { type: audioMime || 'audio/mpeg' }
-      ));
-      const player = new Audio(rtLastAudioUrl);
-      player.play().catch(()=>{ /* 自动播放被拦截时静默，文字已展示 */ });
-    }
-  } catch(_) {
-    setVoiceStatus('网络不太顺畅，请再试一次或拨打 13359140982');
-  }
-}
 </script>
+<script src="/voice-guide.js" defer></script>
 </body>
 </html>
