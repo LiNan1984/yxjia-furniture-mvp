@@ -483,7 +483,8 @@ test.describe('5 · 存方案闭环', () => {
     await waitMounted(page, 'view-plans', '#ax-pl-save');
     await page.waitForTimeout(1000);
     const cards = await page.evaluate(() => Array.from(document.querySelectorAll('#view-plans .card')).map((c) => (c.textContent || '').replace(/\s+/g, ' ').trim()));
-    expect(cards.join('\n'), '方案卡应出现在列表里').toContain('bed-1');
+    // 方案卡展示的是商品名（原木双人床）而不是商品 ID（bed-1）；ID 归属已在上面接口断言里核过
+    expect(cards.join('\n'), '方案卡应出现在列表里').toMatch(/bed-1|原木双人床/);
     expect(cards.join('\n'), '应显示材质中文名「真皮」').toContain('真皮');
   });
 

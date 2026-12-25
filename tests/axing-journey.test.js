@@ -71,9 +71,15 @@ async function waitServerReady(timeoutMs = 30000) {
 
 test.beforeAll(async () => {
   // ⚠️ 不能传 NODE_ENV=test：server.js 的 listen() 被 `if (process.env.NODE_ENV !== 'test')` 包着
+  // 有真 key（.env 或环境变量）走真 LLM；没有时回落假模型，让旅程在离线机器上也可确定性验证
+  const hasLiveLlm = Boolean(process.env.OPENAI_API_KEY || process.env.ARK_API_KEY || process.env.STEP_API_KEY);
   serverProc = spawn('node', ['src/server.js'], {
     cwd: path.resolve(process.cwd()),
-    env: { ...process.env, PORT: String(PORT) },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      ...(hasLiveLlm ? {} : { CHAT_GUIDE_FAKE_MODEL: '1' }),
+    },
     stdio: 'ignore',
   });
   await waitServerReady();

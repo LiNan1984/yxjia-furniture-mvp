@@ -327,9 +327,14 @@ test.describe('B · 核心不变式（§70.1）', () => {
       const rows = [...document.querySelectorAll('#view-home .ax-msg')];
       const last = rows[rows.length - 1];
       const b = last.getBoundingClientRect();
-      return { lastTop: b.top, viewTop: vb.top, viewBottom: vb.bottom, inView: b.top >= vb.top - 1 && b.top < vb.bottom };
+      return {
+        lastTop: b.top, lastBottom: b.bottom, viewTop: vb.top, viewBottom: vb.bottom,
+        // 最新消息可能比视口还高（带多张商品卡时）：滚到底后它的底边必须在视口内，
+        // 顶部允许在视口外——用 top 判会误伤这种「一条长回复」的正常形态。
+        inView: b.bottom <= vb.bottom + 1 && b.bottom > vb.top && b.top < vb.bottom,
+      };
     });
-    expect(vis.inView, `滚到底后最新气泡应在 #views 视口内（last.top=${vis.lastTop.toFixed(0)} / views=${vis.viewTop.toFixed(0)}..${vis.viewBottom.toFixed(0)}）`).toBe(true);
+    expect(vis.inView, `滚到底后最新气泡应在 #views 视口内（last.top=${vis.lastTop.toFixed(0)} last.bottom=${vis.lastBottom.toFixed(0)} / views=${vis.viewTop.toFixed(0)}..${vis.viewBottom.toFixed(0)}）`).toBe(true);
 
     // (4) 滚到底后「你可以这样问」仍整体落在 Composer 上方、不被盖住。
     const bottom = await rectsOf(page, ORDER_SELECTORS);

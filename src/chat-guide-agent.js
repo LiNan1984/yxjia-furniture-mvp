@@ -684,5 +684,13 @@ export async function* streamShoppingGuideChat(opts = {}) {
       ? stream.finalOutput
       : assembled
   );
+  // 假模型（ScriptedModel）一次性返回整段 finalOutput，不会产出增量 delta 事件；
+  // 补发分块 delta，让离线/测试模式与真流式契约一致（前端与 SSE 消费方均依赖 delta）。
+  if (!assembled && reply) {
+    const chunkSize = 48;
+    for (let i = 0; i < reply.length; i += chunkSize) {
+      yield { type: 'delta', text: reply.slice(i, i + chunkSize) };
+    }
+  }
   yield { type: 'done', reply };
 }

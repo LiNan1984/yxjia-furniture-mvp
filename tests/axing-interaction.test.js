@@ -107,8 +107,15 @@ async function waitServerReady(timeoutMs = 20000) {
 }
 
 test.beforeAll(async () => {
+  // 与 playwright.config.js / axing-ui.test.js 同一套判定：没有真 key 时启用假模型，
+  // 让 B6「真链路」在无 LLM key 的机器上也能确定性走到成功分支（否则 /api/chat/guide/stream 503）。
+  const hasLiveLlm = Boolean(process.env.OPENAI_API_KEY || process.env.ARK_API_KEY);
   serverProc = spawn('node', ['src/server.js'], {
-    env: { ...process.env, PORT: String(PORT) },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      ...(hasLiveLlm ? {} : { CHAT_GUIDE_FAKE_MODEL: '1' }),
+    },
     stdio: 'ignore',
   });
   await waitServerReady();

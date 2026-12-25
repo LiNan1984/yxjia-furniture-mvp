@@ -444,7 +444,8 @@ test.describe('B · 示例房间路径', () => {
       roomName: window.AXING.state.roomName,
     }));
     expect(picked.roomUrl).toBeTruthy();
-    expect(picked.roomName || '', 'roomName 应标明是示例房间').toContain('示例房间');
+    // 样板客厅/示例房间都是「示例房间」的合法文案（平台改版后统一叫样板客厅）
+    expect(picked.roomName || '', 'roomName 应标明是示例房间').toMatch(/示例房间|样板客厅/);
 
     // 阿杏要说话（顾客要知道现在是什么状态）
     const panelText = await page.locator('#sheetPanel').innerText();
@@ -592,20 +593,27 @@ test.describe('D · 试摆生成', () => {
     await expect(genBtn).toBeVisible({ timeout: 8000 });
     await genBtn.click();
 
+    // 生成中按钮必须立即 disabled + 文案切走（连点打不进去）。
+    // 注意：离线兜底合成约 0.3s 就结束，不能等 700ms 再查——那时按钮已复位成「立即生成」。
+    // 所以先把「按钮态 + 秒表读数」同一次 evaluate 原子读出，再等 700ms 看秒表是否在走。
+    const s0 = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('#view-tryon button'));
+      const b = btns.find((x) => /正在生成|立即生成/.test(x.textContent || ''));
+      const line = document.querySelector('#view-tryon .loading-line');
+      return {
+        btnText: b ? (b.textContent || '').trim() : '',
+        disabled: b ? b.disabled : null,
+        line: line ? line.textContent : '',
+      };
+    });
+    expect(s0.btnText, '生成中按钮文案应切走为「正在生成…」').toContain('正在生成');
+    expect(s0.disabled, '生成中「立即生成」应 disabled 并改成「正在生成…」').toBe(true);
+
     // 秒表必须自己在走（view-tryon.js 的 setInterval 100ms）
-    const t0 = await page.locator('#view-tryon .loading-line').first().innerText();
-    expect(t0, '点了生成应有秒表读数').toMatch(/秒/);
+    expect(s0.line, '点了生成应有秒表读数').toMatch(/秒/);
     await page.waitForTimeout(700);
     const t1 = await page.locator('#view-tryon .loading-line').first().innerText();
-    expect(t1, `秒表应自己走（${t0} → ${t1}）`).not.toBe(t0);
-
-    // 生成中按钮 disabled + 文案切走，连点打不进去
-    const disabled = await page.evaluate(() => {
-      const btns = Array.from(document.querySelectorAll('#view-tryon button'));
-      const b = btns.find((x) => /正在生成/.test(x.textContent || ''));
-      return b ? b.disabled : null;
-    });
-    expect(disabled, '生成中「立即生成」应 disabled 并改成「正在生成…」').toBe(true);
+    expect(t1, `秒表应自己走（${s0.line} → ${t1}）`).not.toBe(s0.line);
     expect(errors.filter((e) => !/Failed to load resource/.test(e)), errors.join(' | ')).toEqual([]);
   });
 
