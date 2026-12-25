@@ -287,7 +287,8 @@ export function createShoppingGuideAgent(options = {}) {
     const agentOptions = {
       name: '银杏家具导购助手',
       instructions: GUIDE_INSTRUCTIONS,
-      tools: [listProductsTool, searchProductsTool, getStoreInfoTool],
+      // searchProductsTool 死 tool：多租户路径走 buildTenantTools，单测直接调 searchProducts 函数，这里不再注册
+      tools: [listProductsTool, getStoreInfoTool],
       // 未注入 ScriptedModel 时，必须带上兼容网关的真实模型名（默认豆包）
       model: options.model || getChatModelName(),
     };

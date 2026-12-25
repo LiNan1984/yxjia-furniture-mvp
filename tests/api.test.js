@@ -547,7 +547,7 @@ test.describe('AI chat shopping guide', () => {
     const onSale = listOnSaleProducts();
     const sample = onSale[0];
     const model = new ScriptedModel([
-      [functionCall('search_products', { query: '沙发' }, { callId: 'call_search_1' })],
+      [functionCall('list_on_sale_products', {}, { callId: 'call_list_1' })],
       [
         assistantMessage(
           `## 推荐\n\n- **${sample.name}**：${sample.price}`

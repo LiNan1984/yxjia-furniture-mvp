@@ -18,6 +18,35 @@ import {
 import { pushOrderToWechat } from './serverchan.js';
 import { traceMiddleware } from './platform/services/trace.js';
 import { accessLogMiddleware, logError } from './platform/services/logger.js';
+import { getDb } from './platform/db/sqlite.js';
+import { emitRadarEvent } from './platform/services/notify.js';
+// 仅「平台库不可用（纯主站无 platform sqlite）」时落到 serverchan 简版推送兜底，避免双写。
+function pushOrderViaPlatform(tenantId, order) {
+  try {
+    return emitRadarEvent({
+      tenantId,
+      leadType: 'order_intent',
+      customerName: order.name,
+      customerPhone: order.phone,
+      address: order.address || '',
+      intentItems: order.productName ? [{ name: `${order.productName}${order.quantity > 1 ? ` ×${order.quantity}` : ''}` }] : [],
+      payload: { productId: order.productId, orderId: order.id },
+      sourceChannel: 'h5',
+    });
+  } catch (err) {
+    console.warn('[serverchan-fallback] 平台 order_intent 推送失败，降级走 serverchan:', err?.message || err);
+    return null;
+  }
+}
+
+function platformNotifyAvailable() {
+  try {
+    getDb().prepare('SELECT 1 FROM tenants LIMIT 1').get();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2509,12 +2538,16 @@ app.post('/api/orders', (req, res) => {
     };
     container.orders.unshift(order);
     saveOrdersContainer(container);
-    // 推送老板微信（fire-and-forget，不影响下单返回；异常模块内已吞）
-    pushOrderToWechat(order, {
-      sendKey: SERVERCHAN_SENDKEY,
-      apiBase: SERVERCHAN_API_BASE,
-      enabled: ORDER_PUSH_ENABLED,
-    });
+    // 推送老板微信：平台 notify 为主链路，serverchan 简版仅在「平台库不可用（纯主站无 platform sqlite）」时兜底。fire-and-forget，绝不阻塞下单返回。
+    if (platformNotifyAvailable()) {
+      pushOrderViaPlatform('t_yinxing', order);
+    } else {
+      pushOrderToWechat(order, {
+        sendKey: SERVERCHAN_SENDKEY,
+        apiBase: SERVERCHAN_API_BASE,
+        enabled: ORDER_PUSH_ENABLED,
+      });
+    }
     return ok(res, { ok: true, order });
   } catch (err) {
     return fail(res, 500, '保存订单失败');
