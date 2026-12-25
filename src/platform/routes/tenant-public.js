@@ -58,6 +58,13 @@ import {
 import { emitRadarEvent } from '../services/notify.js';
 import { buildWatermarkOverlayConfig } from '../services/watermark.js';
 import { deleteCustomerRooms } from '../services/retention-cleanup.js';
+import { handleGetEdgeConfig, handlePutEdgeConfig } from '../services/edge-config.js';
+import {
+  handleCreateInferenceTask,
+  handlePostInferenceTaskEvent,
+  handlePatchInferenceTask,
+  handleListInferenceTasks,
+} from '../services/inference-task-service.js';
 
 const CHAT_MESSAGE_MAX_CHARS = 500;
 const CHAT_HISTORY_MAX_TURNS = 20;
@@ -1843,6 +1850,9 @@ export function createTenantPublicRouter(options = {}) {
     if (found.product.showroom_level === 'vip_dealer') {
       return fail(res, 403, '该款为经销渠道专供款，暂不对公开访客开放查看');
     }
+    if (found.product.showroom_level === 'passcode' && !req.passcodeUnlocked) {
+      return fail(res, 403, '该款为私密新品，请先输入展厅口令解锁后再查看');
+    }
     const dto = formatProductForViewer(found.product, {
       viewerRole: req.customerSession ? 'customer' : 'guest',
       isLeadUnlocked: req.leadUnlocked,
@@ -3159,6 +3169,16 @@ export function createTenantPublicRouter(options = {}) {
       notice: '我们已收到您的外观专利/著作权侵权通知，平台合规团队将在 24 小时内依法核验并处置。',
     }, 201);
   }));
+
+  // ---------- 18. GET /:slug/edge/config & POST /:slug/inference/tasks（端云协同增量端点，默认 disabled） ----------
+  // 复用既有 router 注册模式；不修改既有路由签名；所有开关默认 false，前端不可见（零回归）
+  router.get('/:slug/edge/config', wrapAsync(handleGetEdgeConfig));
+  router.put('/:slug/edge/config', wrapAsync(handlePutEdgeConfig));
+
+  router.post('/:slug/inference/tasks', wrapAsync(handleCreateInferenceTask));
+  router.post('/:slug/inference/tasks/:taskId/events', wrapAsync(handlePostInferenceTaskEvent));
+  router.patch('/:slug/inference/tasks/:taskId', wrapAsync(handlePatchInferenceTask));
+  router.get('/:slug/inference/tasks', wrapAsync(handleListInferenceTasks));
 
   return router;
 }

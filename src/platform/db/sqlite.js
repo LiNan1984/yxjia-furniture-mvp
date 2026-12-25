@@ -573,6 +573,105 @@ CREATE INDEX IF NOT EXISTS idx_handover_tenant ON staff_handover_logs(tenant_id,
 CREATE INDEX IF NOT EXISTS idx_briefing_tenant_date ON briefing_dispatches(tenant_id, briefing_date);
 `;
 
+/**
+ * 端云协同增量表（参考 SPEC §6.4）：
+ *   inference_tasks / edge_telemetry_events / artifact_manifests
+ * 三张表全部带 tenant_id 联合索引，租户隔离；仅 CREATE TABLE IF NOT EXISTS，
+ * 绝不修改既有 21 张表结构；在 sqlite.js createTables 之外由 edge-config 模块独立调用。
+ */
+export const EDGE_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS inference_tasks (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL DEFAULT '',
+  user_id TEXT,
+  anon_id TEXT NOT NULL DEFAULT '',
+  tool_name TEXT NOT NULL DEFAULT '',
+  generation_track TEXT NOT NULL DEFAULT '' CHECK (generation_track IN ('style_inspiration', 'real_sku_tryon', 'whole_room_design', 'upscale_refine', 'mask_inpaint')),
+  mode TEXT NOT NULL DEFAULT 'smart' CHECK (mode IN ('local', 'cloud', 'smart')),
+  provider TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '',
+  capability TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'completed_local_fallback', 'fallback-consent', 'fallback-local', 'failed', 'cancelled', 'timed_out')),
+  progress_pct INTEGER NOT NULL DEFAULT 0,
+  input_artifact_ref_json TEXT NOT NULL DEFAULT '[]',
+  output_artifact_ref_json TEXT NOT NULL DEFAULT '[]',
+  constraints_json TEXT NOT NULL DEFAULT '{}',
+  metrics_json TEXT NOT NULL DEFAULT '{}',
+  quality_score REAL,
+  consent_log_id TEXT REFERENCES privacy_consent_logs(id) ON DELETE SET NULL,
+  trace_id TEXT NOT NULL DEFAULT '',
+  error_code TEXT NOT NULL DEFAULT '',
+  error_message TEXT NOT NULL DEFAULT '',
+  started_at TEXT,
+  finished_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS edge_telemetry_events (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL DEFAULT '',
+  device_tier TEXT NOT NULL DEFAULT 'unknown' CHECK (device_tier IN ('desktop_high', 'desktop_mid', 'edge_unsupported', 'mobile', 'unknown')),
+  webgpu_available INTEGER NOT NULL DEFAULT 0,
+  shader_f16 INTEGER NOT NULL DEFAULT 0,
+  probe_ms INTEGER NOT NULL DEFAULT 0,
+  event_type TEXT NOT NULL DEFAULT 'probe' CHECK (event_type IN ('probe', 'download', 'init', 'infer', 'fallback', 'gpu_lost', 'cache_evict', 'product_click')),
+  model_id TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  bytes_transferred INTEGER NOT NULL DEFAULT 0,
+  cache_hit INTEGER NOT NULL DEFAULT 0,
+  error_code TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS artifact_manifests (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id TEXT,
+  anon_id TEXT NOT NULL DEFAULT '',
+  storage_scope TEXT NOT NULL DEFAULT 'local' CHECK (storage_scope IN ('local', 'cloud')),
+  uri TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'room' CHECK (kind IN ('room', 'mask', 'inspiration', 'tryon_local', 'tryon_cloud', 'upscale', 'poster')),
+  generation_track TEXT NOT NULL DEFAULT '',
+  bound_product_id TEXT,
+  bound_sku_id TEXT,
+  sha256 TEXT NOT NULL DEFAULT '',
+  gb45438_verified INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_inference_tasks_tenant_created ON inference_tasks(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_inference_tasks_status ON inference_tasks(tenant_id, status, generation_track);
+CREATE INDEX IF NOT EXISTS idx_edge_telemetry_tenant_created ON edge_telemetry_events(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_edge_telemetry_event_type ON edge_telemetry_events(tenant_id, event_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifact_manifests_tenant_storage ON artifact_manifests(tenant_id, storage_scope, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifact_manifests_bound_sku ON artifact_manifests(tenant_id, bound_product_id, bound_sku_id);
+`;
+
+let edgeTablesInitialized = false;
+
+/**
+ * 端云协同增量表初始化（幂等 CREATE TABLE IF NOT EXISTS）
+ * 必须在 initPlatformDb 之后调用一次；多租户场景下由 mountPlatform 统一拉起。
+ * 本函数独立于既有 createTables，绝不修改既有 21 张表结构。
+ */
+export function initEdgeTables(dbOverride = null) {
+  const dbTarget = dbOverride || getDb();
+  if (!dbTarget) return { ok: false, error: 'db unavailable' };
+  try {
+    dbTarget.exec(EDGE_TABLES_SQL);
+    edgeTablesInitialized = true;
+    return { ok: true, tables: ['inference_tasks', 'edge_telemetry_events', 'artifact_manifests'] };
+  } catch (err) {
+    console.warn('[sqlite] initEdgeTables failed:', err?.message);
+    return { ok: false, error: err?.message || 'init edge tables failed' };
+  }
+}
+
 function ensureColumn(db, tableName, columnName, columnDefSql) {
   const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
   if (!cols.some((c) => c.name === columnName)) {

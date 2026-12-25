@@ -1,0 +1,21 @@
+{
+  "list": "edge-cloud-furniture-agent",
+  "tasks": [
+    { "task": "SPEC 改造方案 + ACCEPTANCE-CRITERIA + TEST-CASES + GOLDEN-DATASET 4 件套", "status": "done" },
+    { "task": "EC-A DeviceCapabilityDetector + ModelRegistry + WorkerBridge", "status": "done" },
+    { "task": "EC-B ImageInferenceRouter 三模式 + CloudImageProvider + ModelCacheManager", "status": "done" },
+    { "task": "EC-C Track A 灵感生成 + Track B LocalCanvasCompositor + Track C 全屋搭配", "status": "done" },
+    { "task": "EC-D ClientToolExecutor + TaskEnvelope 13字段 + 10 工具 + QualityEvaluator", "status": "done" },
+    { "task": "EC-E edge-config.js 租户 Feature Flag + inference-task-service.js 3 增量表 + tenant-public.js 增量挂载", "status": "done" },
+    { "task": "EC-F acceptance-gate.mjs AC-01~AC-11 可执行门禁", "status": "done" },
+    { "task": "golden-edge-cloud-60.json 60 条黄金用例 + golden-edge-cloud-runner.mjs 机器可执行 runner", "status": "done" },
+    { "task": "golden-edge-cloud.test.js 31 条 Playwright E2E + edge-compatibility-matrix.mjs 设备矩阵", "status": "done" },
+    { "task": "4 个 selftest 全绿：device-detector 18/18 + inference-router 64/64 + local-compositor 15/15 + agent-tools 20/20", "status": "done" },
+    { "task": "acceptance-gate.mjs 11/11 AC 全绿", "status": "done" },
+    { "task": "golden-edge-cloud-runner.mjs 60/60 通过", "status": "done" },
+    { "task": "golden-100 100/100 零回归守住", "status": "done" },
+    { "task": "主站 E2E 17/17 + 阿杏 8/8 零回归", "status": "done" },
+    { "task": "端口防撞：3542(Golden-100) / 3543(golden-60) / 3544(E2E) / 3517(主站 E2E) / 3000(既有 webServer) 全部独立", "status": "done" },
+    { "task": "feature-flag 一键回滚 + 隐私降级二次授权门禁 + GB 45438 端云互通 + 商用许可硬锁 + blob: URL 双层拦截", "status": "done" }
+  ]
+}

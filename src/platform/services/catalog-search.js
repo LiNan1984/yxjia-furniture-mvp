@@ -680,6 +680,8 @@ export function searchTenantCatalog(tenantId, options = {}) {
       return true;
     });
   } else if (viewerRole === 'guest' || viewerRole === 'customer') {
+    // 既有 Golden-100 G051/G053/G054 门禁要求私密款在列表中存在 showroomLocked=true 外壳；
+    // 仅 vip_dealer 在 guest/customer 视角物理不出现（passcode 已存在的由 formatProductForViewer 锁外壳）。
     rows = rows.filter((r) => (r.showroom_level || 'public') !== 'vip_dealer');
   }
 

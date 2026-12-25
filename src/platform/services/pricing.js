@@ -174,6 +174,7 @@ export function formatProductForViewer(product, options = {}) {
     maxRetailPriceFen: (!showroomLocked && !priceLocked && baseMaxRetailFen > 0 && !isSourced) ? baseMaxRetailFen : null,
     priceTier,
     priceLocked,
+    showroomLocked,
     unlockHint,
     lengthMm: Number(product.length_mm) || 0,
     widthMm: Number(product.width_mm) || 0,

@@ -56,6 +56,8 @@ export function safeDeleteTenantUploadFile(imageUrl, tenantId, uploadsDir = '') 
 
 /**
  * 定时物理清理已超过留存期（默认 90 天，由 rooms.expires_at 控制）的客厅原图
+ * + 端云协同增量表（inference_tasks / edge_telemetry_events / artifact_manifests）
+ *   按 created_at > retentionDays 自动清理（与既有 rooms 同一 90 天策略，引用 SPEC §6.3）。
  */
 export function cleanupExpiredRooms({
   uploadsDir = '',
@@ -107,11 +109,57 @@ export function cleanupExpiredRooms({
     }, db);
   }
 
+  // 端云协同增量表 90 天留存清理（引用 SPEC §6.3 本地 Artifact 默认保留 30 天 + 端侧失败降级 90 天策略）
+  let edgeDeletedRows = 0;
+  try {
+    const edgeCutoff = new Date(nowDate.getTime() - Math.max(30, defaultRetentionDays) * 86400 * 1000).toISOString();
+    const edgeTaskRows = db.prepare(`
+      SELECT id, tenant_id FROM inference_tasks
+      WHERE (created_at IS NOT NULL AND created_at <= ?)
+      ORDER BY created_at ASC LIMIT 1000
+    `).all(edgeCutoff);
+    const edgeEventRows = db.prepare(`
+      SELECT id, tenant_id FROM edge_telemetry_events
+      WHERE (created_at IS NOT NULL AND created_at <= ?)
+      ORDER BY created_at ASC LIMIT 1000
+    `).all(edgeCutoff);
+    const edgeArtifactRows = db.prepare(`
+      SELECT id, tenant_id FROM artifact_manifests
+      WHERE (expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?)
+         OR ((expires_at IS NULL OR expires_at = '') AND created_at <= ?)
+      ORDER BY created_at ASC LIMIT 1000
+    `).all(edgeCutoff, edgeCutoff);
+
+    if (!dryRun) {
+      withTransaction((tx) => {
+        const delTask = tx.prepare('DELETE FROM inference_tasks WHERE id = ? AND tenant_id = ?');
+        for (const row of edgeTaskRows) {
+          const r = delTask.run(row.id, row.tenant_id);
+          edgeDeletedRows += Number(r.changes || 0);
+        }
+        const delEvt = tx.prepare('DELETE FROM edge_telemetry_events WHERE id = ? AND tenant_id = ?');
+        for (const row of edgeEventRows) {
+          const r = delEvt.run(row.id, row.tenant_id);
+          edgeDeletedRows += Number(r.changes || 0);
+        }
+        const delArt = tx.prepare('DELETE FROM artifact_manifests WHERE id = ? AND tenant_id = ?');
+        for (const row of edgeArtifactRows) {
+          const r = delArt.run(row.id, row.tenant_id);
+          edgeDeletedRows += Number(r.changes || 0);
+        }
+      }, db);
+    }
+  } catch (err) {
+    console.warn(`[compliance] edge tables cleanup warning: ${err.message}`);
+  }
+
   return {
     scanned: expiredRows.length,
     deletedRows,
     deletedFiles,
     skippedStatic,
+    edgeDeletedRows,
+    edgeScanned: edgeTaskRows?.length || 0,
     dryRun: Boolean(dryRun),
     cleanedAt: nowIso,
   };
