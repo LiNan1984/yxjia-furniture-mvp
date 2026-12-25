@@ -57,6 +57,29 @@ function setState(patch) {
   return state;
 }
 
+// ---------------------------------------------------------------- 首次访问 / 回访标记（按租户隔离）
+const VISIT_KEY = tenantCtx.isMultiTenant
+  ? `tenant:${tenantCtx.tenantSlug}:visit-v1`
+  : 'axing-visit-v1';
+function recordVisit() {
+  const nowIso = new Date().toISOString();
+  try {
+    const prev = JSON.parse(localStorage.getItem(VISIT_KEY) || 'null');
+    const visitCount = prev && Number(prev.visitCount) > 0 ? Number(prev.visitCount) + 1 : 1;
+    const info = {
+      visitCount,
+      firstVisit: visitCount === 1,
+      firstVisitAt: (prev && prev.firstVisitAt) || nowIso,
+      lastVisitAt: nowIso,
+    };
+    localStorage.setItem(VISIT_KEY, JSON.stringify(info));
+    return info;
+  } catch {
+    return { visitCount: 1, firstVisit: true, firstVisitAt: nowIso, lastVisitAt: nowIso };
+  }
+}
+const visitInfo = recordVisit();
+
 // ---------------------------------------------------------------- 长辈大字模式
 let elderlyMode = false;
 try { elderlyMode = localStorage.getItem(ELDERLY_KEY) === '1'; } catch { /* ignore */ }
@@ -540,6 +563,7 @@ const ctx = {
   humanError,
   tenant: tenantCtx,
   isMultiTenant: tenantCtx.isMultiTenant,
+  visit: visitInfo,
   brand: {
     ...initialBrand,
     styleTrack: initialStyleTrack,
@@ -656,6 +680,13 @@ function initialView() {
   const id = location.hash.replace('#', '');
   return VIEWS[id] ? id : 'view-home';
 }
+
+// 地址栏 hash 切换（前进/后退或手改 #view-xxx）也走同一个路由器；状态在内存/localStorage 不丢
+window.addEventListener('hashchange', () => {
+  const id = location.hash.replace('#', '');
+  if (VIEWS[id]) show(id);
+  else if (!id) show('view-home');
+});
 
 window.AXING = ctx;
 initComposer(ctx);

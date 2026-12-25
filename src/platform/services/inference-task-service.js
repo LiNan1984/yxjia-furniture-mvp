@@ -26,6 +26,7 @@ import crypto from 'node:crypto';
 import { getDb, newId, withTransaction, safeJsonParse } from '../db/sqlite.js';
 import { initEdgeTables } from './edge-config.js';
 import { sanitizeTaskInputRefs } from '../../axing/js/edge-ai/task-envelope.js';
+import { normalizeRequestId } from './trace.js';
 
 // 隐私降级授权 scope（新增值，扩展 privacy_consent_logs.consent_scope 枚举）
 export const EDGE_FALLBACK_CONSENT_SCOPE = 'edge_to_cloud_room_photo_fallback';
@@ -195,7 +196,8 @@ export async function handleCreateInferenceTask(req, res) {
   const outputArtifacts = Array.isArray(body.outputArtifacts) ? body.outputArtifacts.filter(isSafeArtifactRef).slice(0, 16) : [];
   const constraints = body.constraints && typeof body.constraints === 'object' ? body.constraints : {};
   const metrics = body.metrics && typeof body.metrics === 'object' ? body.metrics : {};
-  const traceId = cleanString(body.traceId, 64) || `trc_${crypto.randomBytes(8).toString('hex')}`;
+  // 未显式传 traceId 时复用本次 HTTP 请求的 requestId，保证任务与访问日志/响应头可串起来
+  const traceId = cleanString(body.traceId, 64) || normalizeRequestId(req.requestId) || `trc_${crypto.randomBytes(8).toString('hex')}`;
 
   // 商用模式硬锁：qwen-image / dreamlite / ideogram 绝不允许进入白名单
   const blockedModels = new Set(['unsloth/Qwen-Image-2.1-Turbo-GGUF', 'carlofkl/DreamLite-mobile', 'ideogram-ai/Ideogram-4.6-dev-nf4']);
@@ -214,7 +216,7 @@ export async function handleCreateInferenceTask(req, res) {
   } catch (err) {
     return res.status(400).json({ success: false, error: err?.message || 'input 含 blob: URL', code: err?.code || 'INVALID_BLOB_ARTIFACT_REF' });
   }
-  const hasBlobInInput = JSON.stringify(sanitizedInput).includes('"blob:');
+  const hasBlobInInput = String(JSON.stringify(sanitizedInput) || '').includes('"blob:');
   const hasBlobRef = hasBlobInInput
     || [...inputArtifacts, ...outputArtifacts].some((ref) => String(ref || '').startsWith('blob:'));
   if (hasBlobRef) {
@@ -229,7 +231,7 @@ export async function handleCreateInferenceTask(req, res) {
         mode, provider, model_id, capability, status, progress_pct,
         input_artifact_ref_json, output_artifact_ref_json, constraints_json, metrics_json,
         consent_log_id, trace_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       taskId,
       tenant.id,
@@ -471,6 +473,7 @@ export async function handlePatchInferenceTask(req, res) {
       progressPct: Number(row.progress_pct) || 0,
       qualityScore: row.quality_score != null ? Number(row.quality_score) : null,
       costMicroCny: 0,
+      traceId: row.trace_id,
       finishedAt: row.finished_at,
       consentLogId: row.consent_log_id,
     },

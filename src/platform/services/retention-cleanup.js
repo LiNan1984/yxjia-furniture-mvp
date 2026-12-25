@@ -111,6 +111,7 @@ export function cleanupExpiredRooms({
 
   // 端云协同增量表 90 天留存清理（引用 SPEC §6.3 本地 Artifact 默认保留 30 天 + 端侧失败降级 90 天策略）
   let edgeDeletedRows = 0;
+  let edgeScanned = 0;
   try {
     const edgeCutoff = new Date(nowDate.getTime() - Math.max(30, defaultRetentionDays) * 86400 * 1000).toISOString();
     const edgeTaskRows = db.prepare(`
@@ -118,6 +119,7 @@ export function cleanupExpiredRooms({
       WHERE (created_at IS NOT NULL AND created_at <= ?)
       ORDER BY created_at ASC LIMIT 1000
     `).all(edgeCutoff);
+    edgeScanned = edgeTaskRows.length;
     const edgeEventRows = db.prepare(`
       SELECT id, tenant_id FROM edge_telemetry_events
       WHERE (created_at IS NOT NULL AND created_at <= ?)
@@ -159,7 +161,7 @@ export function cleanupExpiredRooms({
     deletedFiles,
     skippedStatic,
     edgeDeletedRows,
-    edgeScanned: edgeTaskRows?.length || 0,
+    edgeScanned,
     dryRun: Boolean(dryRun),
     cleanedAt: nowIso,
   };

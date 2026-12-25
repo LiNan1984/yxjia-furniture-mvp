@@ -706,6 +706,7 @@ export async function mount(root, ctx) {
           productImageUrl: (prod && (prod.image || prod.coverImage)) || ctx.state.productImage || '',
           preset: presetId,
           prompt,
+          phone: ctx.state.phone || '',
         });
         const jobId = created.jobId || created.id;
         renderProgressCard(created.progressPct || 15, created.stageText || '已进入试摆队列…', true);

@@ -150,7 +150,8 @@ export function createOpsRouter() {
 
   const requireOpsAuth = wrapAsync(async (req, res, next) => {
     const cookies = parseCookies(req);
-    const session = resolveSession({ headers: req.headers, cookies });
+    // 只读 ops 作用域会话：同浏览器同时登录 C 端/工作台时，不能被 pf_cust_session 抢占
+    const session = resolveSession({ headers: req.headers, cookies }, { expectedScope: 'ops' });
 
     if (!session || session.scope !== 'ops' || !session.isPlatformAdmin) {
       return fail(res, 401, '需要平台超级管理员权限，请先登录运维大盘');
@@ -209,9 +210,9 @@ export function createOpsRouter() {
   }));
 
   router.post('/logout', wrapAsync(async (req, res) => {
-    const token = extractSessionToken(req);
+    const token = extractSessionToken(req, { expectedScope: 'ops' });
     if (token) revokeSession(token);
-    res.append('Set-Cookie', clearSessionCookie());
+    res.append('Set-Cookie', clearSessionCookie('ops'));
     return ok(res, { ok: true });
   }));
 
@@ -415,6 +416,13 @@ export function createOpsRouter() {
     const rawPlanCode = body.planCode ?? body.plan_code;
     const rawCredits = body.addTryonCredits ?? body.addonTryonDelta ?? body.addAddonTryon;
 
+    if (body.status !== undefined && !VALID_TENANT_STATUSES.has(body.status)) {
+      return fail(res, 400, '无效的租户状态，仅支持 pending_review / active / suspended');
+    }
+    if (rawVerify !== undefined && !VALID_VERIFY_STATUSES.has(rawVerify)) {
+      return fail(res, 400, '无效的审核状态，仅支持 pending / verified / rejected');
+    }
+
     const nextStatus = VALID_TENANT_STATUSES.has(body.status) ? body.status : existing.status;
     const nextVerify = VALID_VERIFY_STATUSES.has(rawVerify) ? rawVerify : existing.verify_status;
     const planSpec = rawPlanCode && PLAN_CATALOG[rawPlanCode] ? PLAN_CATALOG[rawPlanCode] : null;
@@ -528,10 +536,11 @@ export function createOpsRouter() {
     });
   }));
 
-  // ---------- 5. GET /ledger?limit=50 ----------
+  // ---------- 5. GET /ledger?limit=50&offset=0 ----------
   router.get('/ledger', wrapAsync(async (req, res) => {
     const db = getDb();
     const limit = Math.min(Math.max(1, parseInt(req.query.limit || '50', 10) || 50), 200);
+    const offset = Math.max(0, parseInt(req.query.offset || '0', 10) || 0);
     const tenantId = String(req.query.tenantId || '').trim();
 
     const rows = tenantId
@@ -541,19 +550,25 @@ export function createOpsRouter() {
           LEFT JOIN tenants t ON t.id = u.tenant_id
           WHERE u.tenant_id = ?
           ORDER BY u.id DESC
-          LIMIT ?
-        `).all(tenantId, limit)
+          LIMIT ? OFFSET ?
+        `).all(tenantId, limit, offset)
       : db.prepare(`
           SELECT u.*, t.slug AS tenant_slug, t.name AS tenant_name
           FROM usage_ledger u
           LEFT JOIN tenants t ON t.id = u.tenant_id
           ORDER BY u.id DESC
-          LIMIT ?
-        `).all(limit);
+          LIMIT ? OFFSET ?
+        `).all(limit, offset);
+
+    const totalRow = tenantId
+      ? db.prepare('SELECT COUNT(*) AS cnt FROM usage_ledger WHERE tenant_id = ?').get(tenantId)
+      : db.prepare('SELECT COUNT(*) AS cnt FROM usage_ledger').get();
 
     return ok(res, {
       ledger: rows.map(formatLedgerRow),
-      total: rows.length,
+      total: Number(totalRow?.cnt) || 0,
+      limit,
+      offset,
     });
   }));
 

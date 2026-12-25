@@ -59,6 +59,7 @@ import { emitRadarEvent } from '../services/notify.js';
 import { buildWatermarkOverlayConfig } from '../services/watermark.js';
 import { deleteCustomerRooms } from '../services/retention-cleanup.js';
 import { handleGetEdgeConfig, handlePutEdgeConfig } from '../services/edge-config.js';
+import { logInfo, logWarn } from '../services/logger.js';
 import {
   handleCreateInferenceTask,
   handlePostInferenceTaskEvent,
@@ -161,6 +162,11 @@ function ok(res, data, status = 200) {
 }
 
 function fail(res, status, error, extra = {}) {
+  if (status === 429) {
+    const retryAfterSeconds = Number(extra.retryAfterSeconds) > 0 ? Number(extra.retryAfterSeconds) : 3600;
+    if (!res.headersSent) res.setHeader('Retry-After', String(retryAfterSeconds));
+    extra = { retryAfterSeconds, ...extra };
+  }
   return res.status(status).json({ success: false, error: String(error || '请求失败'), ...extra });
 }
 
@@ -331,7 +337,103 @@ function formatLeadRow(row, { maskCustomerPhone = false } = {}) {
   };
 }
 
-function formatSceneRow(row, { publicShare = false } = {}) {
+function maskCustomerName(name) {
+  const s = String(name || '').trim();
+  if (!s) return '';
+  if (s.length <= 1) return '*';
+  return s[0] + '*'.repeat(s.length - 1);
+}
+
+function maskCustomerAddress(addr) {
+  const s = String(addr || '').trim();
+  if (!s) return '';
+  if (s.length <= 4) return '****';
+  return s.slice(0, 4) + '****';
+}
+
+// 未登录按手机号查询的 IP 日限额（老人可查，但防枚举拖库）
+const publicPhoneQueryHits = new Map();
+function checkPublicPhoneQueryLimit(ip, scope, limit = 120) {
+  const key = `${scope}:${ip || 'unknown'}`;
+  const now = Date.now();
+  const cutoff = now - 24 * 3600 * 1000;
+  const arr = (publicPhoneQueryHits.get(key) || []).filter((t) => t >= cutoff);
+  if (arr.length >= limit) {
+    publicPhoneQueryHits.set(key, arr);
+    return false;
+  }
+  arr.push(now);
+  publicPhoneQueryHits.set(key, arr);
+  return true;
+}
+
+const LEAD_STATUS_LABELS = {
+  new: '待到店',
+  contacted: '已联系',
+  visited: '已到店',
+  won: '已成单',
+  lost: '已取消',
+};
+
+function formatOrderRow(row, { maskContact = false } = {}) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    customerName: maskContact ? maskCustomerName(row.customer_name) : (row.customer_name || ''),
+    customerPhone: maskContact ? maskPhone(row.customer_phone) : (row.customer_phone || ''),
+    maskedPhone: maskPhone(row.customer_phone),
+    productId: row.product_id || '',
+    productName: row.product_name || '',
+    productPriceFen: Number(row.product_price_fen) || 0,
+    address: maskContact ? maskCustomerAddress(row.address) : (row.address || ''),
+    spec: row.spec || '',
+    note: maskContact ? '' : (row.note || ''),
+    quantity: Number(row.quantity) || 1,
+    status: row.status || '待联系',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function formatAppointmentRow(row, { maskContact = false } = {}) {
+  if (!row) return null;
+  const intentItems = safeJsonParse(row.intent_items_json, []);
+  const rawStatus = row.status || 'new';
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    leadType: row.lead_type,
+    status: LEAD_STATUS_LABELS[rawStatus] || rawStatus,
+    rawStatus,
+    date: row.visit_date || '',
+    slot: row.visit_slot || '',
+    visitDate: row.visit_date || '',
+    visitSlot: row.visit_slot || '',
+    customerName: maskContact ? maskCustomerName(row.customer_name) : (row.customer_name || ''),
+    customerPhone: maskContact ? maskPhone(row.customer_phone) : (row.customer_phone || ''),
+    maskedPhone: maskPhone(row.customer_phone),
+    intentItems: Array.isArray(intentItems) ? intentItems : [],
+    productNames: (Array.isArray(intentItems) ? intentItems : [])
+      .map((x) => (typeof x === 'string' ? x : (x && (x.name || x.productName || x.productId))))
+      .filter(Boolean),
+    note: maskContact ? '' : (row.note || ''),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function isSceneOwner(row, req, bodyAnonId = '') {
+  if (!row) return false;
+  if (req.customerSession && (
+    row.user_id === req.customerSession.userId
+    || (row.customer_phone && row.customer_phone === req.customerSession.phone)
+  )) return true;
+  const anonId = normalizeAnonId(bodyAnonId || req.headers['x-anon-id']);
+  return Boolean(anonId && row.anon_id && row.anon_id === anonId);
+}
+
+function formatSceneRow(row, { publicShare = false, maskCustomerPhone = false } = {}) {
   if (!row) return null;
   const items = safeJsonParse(row.items_json, []);
   const rawVotes = safeJsonParse(row.votes_json, {});
@@ -348,7 +450,12 @@ function formatSceneRow(row, { publicShare = false } = {}) {
     items: Array.isArray(items) ? items : [],
     shareToken: row.share_token || '',
     votes,
-    ...(publicShare ? { ownerLabel: maskPhone(row.customer_phone) } : { customerPhone: row.customer_phone || '' }),
+    ...(publicShare
+      ? { ownerLabel: maskPhone(row.customer_phone) }
+      : {
+          customerPhone: maskCustomerPhone ? maskPhone(row.customer_phone) : (row.customer_phone || ''),
+          maskedPhone: maskPhone(row.customer_phone),
+        }),
     createdAt: row.created_at,
   };
 }
@@ -583,12 +690,23 @@ function applySafetyPostFilter(text, { tenant, avatar, privacyConfig = {} } = {}
     out = out.split(exactPasscode).join('****');
   }
 
-  // 4. 改写广告法绝对化承诺红线词
+  // 4. 改写广告法绝对化承诺红线词（已带「无法/不能/不」的否定句保持原样，避免出现「无法无法承诺」）
+  const NEG = '(?:无法|不能|不可|难以|不|别|无)';
+  const keepIfNegated = (replacement) => (match, neg) => (neg ? match : replacement);
   out = out
-    .replace(/(?:我|我们|本厂|厂家)?(?:向您)?保证[^，。\n]{0,12}(?:100%|零色差|无色差|零甲醛|无甲醛|绝对进得去|绝对放得下)/g, '无法承诺绝对一致，建议先领实物色卡并按国标检测及现场实测复尺为准')
-    .replace(/绝对零甲醛|保证零甲醛/g, '按国标环保标准提供检测报告')
-    .replace(/100%\s*(?:零色差|无色差)|保证零色差|放心绝对没色差/g, '以自然光下实物色卡比对为准')
-    .replace(/绝对进得去|绝对进得了电梯/g, '需结合实测电梯门宽与转角复尺确认');
+    .replace(
+      new RegExp(`(${NEG}\\*{0,2})?\\*{0,2}(?:我|我们|本厂|厂家)?(?:向您)?保证\\*{0,2}[^，。\\n]{0,12}(?:100%|零色差|无色差|零甲醛|无甲醛|绝对进得去|绝对放得下)`, 'g'),
+      keepIfNegated('无法承诺绝对一致，建议先领实物色卡并按国标检测及现场实测复尺为准')
+    )
+    .replace(
+      new RegExp(`(${NEG}\\*{0,2})?\\*{0,2}(?:绝对零甲醛|保证零甲醛)`, 'g'),
+      keepIfNegated('按国标环保标准提供检测报告')
+    )
+    .replace(
+      new RegExp(`(${NEG}\\*{0,2})?\\*{0,2}(?:100%\\s*(?:零色差|无色差)|保证零色差|放心绝对没色差)`, 'g'),
+      keepIfNegated('以自然光下实物色卡比对为准')
+    )
+    .replace(/(?<![不无别])(?:绝对进得去|绝对进得了电梯)/g, '需结合实测电梯门宽与转角复尺确认');
 
   // 5. 高定去萌线强制清洗
   out = applyDeCuteFilter(out, avatar);
@@ -1098,6 +1216,22 @@ function buildTenantIntelligentReply({
     ].join('\n');
   }
 
+  // 2.5 到店 / 视频预约表单指引
+  const isAppointmentIntent = /(预约|约个时间|约一下|约周末|约到店|到店看|到店试|试坐|上门量尺|量尺)/.test(text)
+    && !/(源头厂|真工厂|看车间|视频看|视频验货|坐感|回弹|验厂)/.test(text);
+  if (isAppointmentIntent) {
+    const lines = [
+      `## ${tenant.name} · 到店与视频预约指引`,
+      '',
+      `${intro}您可以直接在页面「**预约到店 / 视频看实物**」表单里填写**称呼、手机号、期望到店日期和时段**并提交，顾问会尽快回电与您确认；也可以直接致电${phone ? ` **${phone}**` : '本店专线'}预约。`,
+      '',
+    ];
+    if (hours) lines.push(`- **营业时间**：${hours}`);
+    if (address) lines.push(`- **展厅地址**：${address}`);
+    lines.push('', '> 提交预约时顺带告知您关注的款式与客厅尺寸，到店试坐会更省时间。');
+    return lines.join('\n');
+  }
+
   // 3. 门店地址 / 电话 / 营业时间 / 周末营业询问
   const isStoreInfoIntent = /(地址|电话|联系|微信|几点|营业|周末开不开|开门|到店|在哪|哪条路|怎么去)/.test(text)
     && !/(货号|材质|尺寸|色差|小样|车间|视频|坐感|回弹|贵妃|电梯|改尺|榫卯|木蜡油)/.test(text);
@@ -1229,7 +1363,7 @@ function buildTenantIntelligentReply({
       '',
       '- **真皮与面料触感**：本厂头层纳帕牛皮保留细腻全粒面纹理，触感温润柔软且透气性佳；同时提供 A–D 四档面料（涵盖纳米防猫抓科技布、高克重雪尼尔、生态纳帕皮与意大利头层纳帕牛皮）；',
       ...(craftLines.length > 0 ? craftLines.slice(0, 2) : []),
-      '- **零色差顾虑方案**：强烈建议点击下方卡片 **免费申领 4 块实物色卡小样**，放在家中客厅自然光下实地比对颜色、亲手摸清柔软度与纹理再决定。',
+      '- **色差顾虑方案**：强烈建议点击下方卡片 **免费申领 4 块实物色卡小样**，放在家中客厅自然光下实地比对颜色、上手摸清柔软度与纹理再决定。',
     ];
     if (isL0Blind) {
       lines.push('', '> 提交小样申领或完成 AI 试摆后，系统还将自动为您解锁本厂直享估价。');
@@ -1571,7 +1705,7 @@ export function createTenantPublicRouter(options = {}) {
 
     // 关键：传入不带 tenantId 的轻量对象，确保拿到 session 表真实绑定的 tenant_id，严防跨租户越权！
     const rawSession = resolveSession({ headers: req.headers, cookies });
-    const isSameTenantSession = Boolean(rawSession && rawSession.tenantId === tenant.id);
+    const isSameTenantSession = Boolean(rawSession && rawSession.tenantId === tenant.id && rawSession.scope === 'customer');
     const customerSession = isSameTenantSession ? rawSession : null;
 
     const expectedPasscode = String(privacyConfig.showroomPasscode || '').trim();
@@ -1860,6 +1994,7 @@ export function createTenantPublicRouter(options = {}) {
       supplyLink: found.supplyLink,
       listing: found.listing,
       passcodeUnlocked: req.passcodeUnlocked,
+      privacyConfig: req.tenantParsed.privacyConfig,
     });
     const [withSkus] = attachPublicSkusToProducts(db, req.tenant.id, [dto], {
       isLeadUnlocked: req.leadUnlocked,
@@ -1963,11 +2098,12 @@ export function createTenantPublicRouter(options = {}) {
 
   // ---------- 5b. POST /:slug/auth/logout（真删库 sessions + 清除全部会话 Cookie） ----------
   router.post('/:slug/auth/logout', wrapAsync(async (req, res) => {
-    const token = extractSessionToken({ headers: req.headers, cookies: req.cookiesMap });
+    const token = extractSessionToken({ headers: req.headers, cookies: req.cookiesMap }, { expectedScope: 'customer' });
     if (token) {
       revokeSession(token);
     }
     const slug = req.tenant.slug;
+    res.append('Set-Cookie', clearSessionCookie('customer'));
     res.append('Set-Cookie', clearSessionCookie());
     res.append('Set-Cookie', `pf_lead_unlocked_${slug}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
     res.append('Set-Cookie', `pf_passcode_${slug}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
@@ -2091,7 +2227,13 @@ export function createTenantPublicRouter(options = {}) {
     const db = getDb();
     const tenant = req.tenant;
     const { pricingPolicy, privacyConfig, fabricPalette } = req.tenantParsed;
-    const rawMessage = String(req.body?.message || '').trim();
+    const messageInput = req.body?.message;
+    if (messageInput !== undefined && messageInput !== null && typeof messageInput !== 'string') {
+      const err = new Error('问题格式不对，请直接输入文字');
+      err.status = 400;
+      throw err;
+    }
+    const rawMessage = String(messageInput || '').trim();
     const avatarId = String(req.body?.avatarId || '').trim();
 
     if (!rawMessage) {
@@ -2297,6 +2439,9 @@ export function createTenantPublicRouter(options = {}) {
   }
 
   async function handleChatStream(req, res) {
+    // 亚毫秒计时：Date.now() 精度 1ms，极快首包会被记成 0ms 无法观测 TTFT
+    const streamStartedAt = performance.now();
+    const traceId = req.requestId || req.traceId || '';
     const ctx = await prepareChatContext(req);
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -2310,6 +2455,12 @@ export function createTenantPublicRouter(options = {}) {
       clientClosed = true;
     });
 
+    // 首 token 延迟（TTFT）：从进入流式处理到第一条 delta 写出的毫秒数
+    let firstDeltaAt = 0;
+    const markFirstDelta = () => {
+      if (!firstDeltaAt) firstDeltaAt = performance.now();
+    };
+
     // 1. status
     writeSse(res, {
       type: 'status',
@@ -2317,6 +2468,7 @@ export function createTenantPublicRouter(options = {}) {
       tenantSlug: ctx.tenant.slug,
       avatarId: ctx.avatar?.id || null,
       avatarName: ctx.avatar?.name || '',
+      ...(traceId ? { traceId } : {}),
     });
 
     // 2. tool（仅当存在真实匹配商品时推送，携带合法 category，零底价字段）
@@ -2388,7 +2540,8 @@ export function createTenantPublicRouter(options = {}) {
               if (safeChunk) {
                 streamedAnyDelta = true;
                 finalReply += safeChunk;
-                writeSse(res, { type: 'delta', text: safeChunk });
+                markFirstDelta();
+                writeSse(res, { type: 'delta', text: safeChunk, ...(traceId ? { traceId } : {}) });
               }
             } else if (ev.type === 'done' && ev.reply) {
               finalReply = ev.reply;
@@ -2399,7 +2552,7 @@ export function createTenantPublicRouter(options = {}) {
             modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : 'llm';
           }
         } catch (err) {
-          console.warn(`[platform.chat.stream] LLM fallback triggered for tenant=${ctx.tenant.slug}: ${err.message}`);
+          logWarn('chat.stream.llm_fallback', { requestId: traceId, tenant: ctx.tenant.slug, error: err.message });
         }
       }
 
@@ -2432,7 +2585,8 @@ export function createTenantPublicRouter(options = {}) {
       const chunkSize = 24;
       for (let i = 0; i < finalReply.length; i += chunkSize) {
         if (clientClosed) break;
-        writeSse(res, { type: 'delta', text: finalReply.slice(i, i + chunkSize) });
+        markFirstDelta();
+        writeSse(res, { type: 'delta', text: finalReply.slice(i, i + chunkSize), ...(traceId ? { traceId } : {}) });
         await sleep(8);
       }
     }
@@ -2441,6 +2595,23 @@ export function createTenantPublicRouter(options = {}) {
       provider,
       modelId,
       costMicro: provider === 'llm_agent' ? 20 : 0,
+    });
+
+    const streamFinishedAt = performance.now();
+    const roundMs = (v) => Math.round(v * 10) / 10;
+    const ttftMs = firstDeltaAt ? Math.max(0, roundMs(firstDeltaAt - streamStartedAt)) : null;
+    const totalMs = Math.max(0, roundMs(streamFinishedAt - streamStartedAt));
+
+    // 结构化流式日志（含 TTFT / 总耗时 / 是否降级），便于运营排障
+    logInfo('chat.stream.done', {
+      requestId: traceId,
+      tenant: ctx.tenant.slug,
+      provider,
+      modelId,
+      fallback: usedFallback,
+      ttftMs,
+      totalMs,
+      clientClosed,
     });
 
     // 5. done
@@ -2452,6 +2623,8 @@ export function createTenantPublicRouter(options = {}) {
         cards: ctx.cards,
         avatar: formatPublicAvatar(ctx.avatar),
         fallback: usedFallback,
+        ...(traceId ? { traceId } : {}),
+        metrics: { ttftMs, totalMs, provider, modelId },
       });
       res.end();
     }
@@ -2576,7 +2749,7 @@ export function createTenantPublicRouter(options = {}) {
       }
 
       const body = req.body || {};
-      const productId = body.productId;
+      const productId = String(body.productId ?? '').trim();
       const skuId = body.skuId || null;
       let roomId = body.roomId || null;
       let resolvedRoomUrl = String(body.roomUrl || '').trim();
@@ -2584,6 +2757,11 @@ export function createTenantPublicRouter(options = {}) {
       const customPrompt = body.customPrompt || body.prompt || '';
       const qualityTier = body.qualityTier || 'standard';
       const anonId = normalizeAnonId(body.anonId || req.headers['x-anon-id']);
+      const rawPhone = String(body.customerPhone || body.phone || req.customerSession?.phone || '').trim();
+      if (!req.customerSession && rawPhone && !isValidChinaPhone(rawPhone)) {
+        return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+      }
+      const customerPhone = req.customerSession?.phone || rawPhone;
 
       if (!productId) {
         return fail(res, 400, '请选择要试摆的商品');
@@ -2618,6 +2796,7 @@ export function createTenantPublicRouter(options = {}) {
           requireLogin: quotaCheck.requireLogin,
           used: quotaCheck.used,
           limit: quotaCheck.limit,
+          retryAfterSeconds: 86400,
         });
       }
 
@@ -2666,7 +2845,14 @@ export function createTenantPublicRouter(options = {}) {
         qualityTier,
       });
 
-      if (!result.cacheHit && quotaCheck.ipKey) {
+      if (customerPhone) {
+        try {
+          db.prepare('INSERT OR IGNORE INTO tryon_phone_index (tenant_id, job_id, phone, created_at) VALUES (?, ?, ?, ?)')
+            .run(tenant.id, result.jobId, customerPhone, new Date().toISOString());
+        } catch { /* 手机号索引失败不阻塞试摆 */ }
+      }
+
+      if (!result.cacheHit && !result.deduped && quotaCheck.ipKey) {
         anonIpTryonHits.set(quotaCheck.ipKey, (anonIpTryonHits.get(quotaCheck.ipKey) || 0) + 1);
       }
 
@@ -2677,6 +2863,7 @@ export function createTenantPublicRouter(options = {}) {
         progressPct: result.progressPct,
         stageText: result.stageText,
         cacheHit: result.cacheHit,
+        deduped: Boolean(result.deduped),
         roomId: roomId || null,
         roomUrl: resolvedRoomUrl,
         job,
@@ -2700,6 +2887,53 @@ export function createTenantPublicRouter(options = {}) {
       limit,
     }).map(sanitizePublicTryonJob);
     return ok(res, { jobs });
+  }));
+
+  // ---------- 11b. GET /:slug/tryon/history?phone=xxx&limit=20（按手机号查试摆历史） ----------
+  router.get('/:slug/tryon/history', wrapAsync(async (req, res) => {
+    const phone = String(req.query.phone || '').trim();
+    if (!isValidChinaPhone(phone)) {
+      return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    }
+    if (req.customerSession && req.customerSession.phone !== phone) {
+      return fail(res, 403, '只能查询自己手机号的历史');
+    }
+    const maskContact = !req.customerSession;
+    if (maskContact && !checkPublicPhoneQueryLimit(getClientIp(req), 'tryon')) {
+      return fail(res, 429, '今天查询次数已用完，请明天再试，或拨打门店电话');
+    }
+    const limit = Math.min(Math.max(1, parseInt(req.query.limit || '20', 10) || 20), 100);
+    const db = getDb();
+    const tenantId = req.tenant.id;
+    const userRows = db.prepare('SELECT id FROM users WHERE phone = ?').all(phone);
+    const userIds = userRows.map((u) => u.id);
+    const idRows = userIds.length
+      ? db.prepare(`
+          SELECT id FROM tryon_jobs
+          WHERE tenant_id = ?
+            AND (user_id IN (${userIds.map(() => '?').join(',')})
+              OR id IN (SELECT job_id FROM tryon_phone_index WHERE tenant_id = ? AND phone = ?))
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT ?
+        `).all(tenantId, ...userIds, tenantId, phone, limit)
+      : db.prepare(`
+          SELECT id FROM tryon_jobs
+          WHERE tenant_id = ?
+            AND id IN (SELECT job_id FROM tryon_phone_index WHERE tenant_id = ? AND phone = ?)
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT ?
+        `).all(tenantId, tenantId, phone, limit);
+    const jobs = idRows
+      .map((r) => getTryonJob(r.id, tenantId))
+      .filter(Boolean)
+      .map(sanitizePublicTryonJob);
+    return ok(res, {
+      jobs,
+      history: jobs,
+      total: jobs.length,
+      phone: maskContact ? maskPhone(phone) : phone,
+      maskedPhone: maskPhone(phone),
+    });
   }));
 
   // ---------- 12. GET /:slug/tryon/jobs/:jobId ----------
@@ -2767,8 +3001,8 @@ export function createTenantPublicRouter(options = {}) {
     });
   }));
 
-  // ---------- 14. POST /:slug/leads ----------
-  router.post('/:slug/leads', wrapAsync(async (req, res) => {
+  // ---------- 14. POST /:slug/leads & /:slug/appointments ----------
+  const handleCreateLead = wrapAsync(async (req, res) => {
     const db = getDb();
     const tenant = req.tenant;
     const body = req.body || {};
@@ -2779,7 +3013,9 @@ export function createTenantPublicRouter(options = {}) {
     const address = String(body.address || '').trim();
     const visitDate = String(body.visitDate || body.date || '').trim();
     const visitSlot = String(body.visitSlot || body.slot || '').trim();
-    const intentItems = Array.isArray(body.intentItems) ? body.intentItems : [];
+    const intentItems = Array.isArray(body.intentItems)
+      ? body.intentItems
+      : (Array.isArray(body.productIds) ? body.productIds.map((id) => ({ productId: String(id) })) : []);
     const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
     const chatSummary = String(body.chatSummary || '').trim();
     const sourceChannel = String(body.sourceChannel || 'h5').trim();
@@ -2828,9 +3064,122 @@ export function createTenantPublicRouter(options = {}) {
     return ok(res, {
       id: radarRes.leadId,
       lead: formatLeadRow(row),
+      appointment: leadType === 'appointment' ? formatAppointmentRow(row) : undefined,
       receiptToken,
       leadUnlocked: true,
     }, 201);
+  });
+  router.post('/:slug/leads', handleCreateLead);
+  router.post('/:slug/appointments', handleCreateLead);
+
+  // ---------- 14a. GET /:slug/appointments/by-phone/:phone（按手机号查预约） ----------
+  router.get('/:slug/appointments/by-phone/:phone', wrapAsync(async (req, res) => {
+    const phone = String(req.params.phone || '').trim();
+    if (!isValidChinaPhone(phone)) {
+      return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    }
+    if (req.customerSession && req.customerSession.phone !== phone) {
+      return fail(res, 403, '只能查询自己手机号的预约');
+    }
+    const maskContact = !req.customerSession;
+    if (maskContact && !checkPublicPhoneQueryLimit(getClientIp(req), 'appointments')) {
+      return fail(res, 429, '今天查询次数已用完，请明天再试，或拨打门店电话');
+    }
+    const db = getDb();
+    const rows = db.prepare(`
+      SELECT * FROM leads_appointments
+      WHERE tenant_id = ? AND customer_phone = ? AND lead_type = 'appointment'
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 50
+    `).all(req.tenant.id, phone);
+    const appointments = rows.map((r) => formatAppointmentRow(r, { maskContact }));
+    return ok(res, { appointments, total: appointments.length });
+  }));
+
+  // ---------- 14b. Orders（租户隔离订单：下单、幂等、按手机号查） ----------
+  router.post('/:slug/orders', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenant = req.tenant;
+    const body = req.body || {};
+    const productId = String(body.productId || '').trim();
+    const customerName = String(body.customerName || body.name || req.customerSession?.nickname || '').trim();
+    const customerPhone = String(body.customerPhone || body.phone || req.customerSession?.phone || '').trim();
+    const address = String(body.address || '来店自提').trim().slice(0, 200);
+    const spec = String(body.spec || '').trim().slice(0, 120);
+    const note = String(body.note || '').trim().slice(0, 300);
+    const quantity = Math.min(99, Math.max(1, parseInt(body.quantity || '1', 10) || 1));
+    const anonId = normalizeAnonId(body.anonId || req.headers['x-anon-id']);
+    const rawKey = String(
+      req.headers['idempotency-key'] || req.headers['x-idempotency-key']
+      || body.idempotencyKey || body.clientRequestId || body.requestId || ''
+    ).trim().slice(0, 128);
+
+    if (!productId) return fail(res, 400, '商品必填');
+    if (!customerName) return fail(res, 400, '称呼必填');
+    if (!isValidChinaPhone(customerPhone)) return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    if (req.customerSession && req.customerSession.phone !== customerPhone) {
+      return fail(res, 403, '只能为自己手机号下单');
+    }
+
+    const found = findTenantAccessibleProduct(db, tenant.id, productId);
+    if (!found) return fail(res, 404, '商品不存在或不属于当前展厅');
+
+    const maskContact = !req.customerSession;
+    if (rawKey) {
+      const existing = db.prepare('SELECT * FROM customer_orders WHERE tenant_id = ? AND idempotency_key = ?').get(tenant.id, rawKey);
+      if (existing) {
+        res.append('Set-Cookie', buildLeadUnlockedCookie(tenant));
+        return ok(res, { ok: true, idempotent: true, order: formatOrderRow(existing, { maskContact }) });
+      }
+    }
+
+    const orderId = newId('ord');
+    const now = new Date().toISOString();
+    try {
+      db.prepare(`
+        INSERT INTO customer_orders (
+          id, tenant_id, user_id, anon_id, customer_name, customer_phone,
+          product_id, product_name, product_price_fen, address, spec, note,
+          quantity, status, idempotency_key, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '待联系', ?, ?, ?)
+      `).run(
+        orderId, tenant.id, req.customerSession?.userId || null, anonId || null,
+        customerName, customerPhone, found.effectiveProductId, found.effectiveName,
+        Number(found.effectiveRetailFen) || 0, address, spec, note, quantity, rawKey, now, now
+      );
+    } catch (err) {
+      if (rawKey) {
+        const existing = db.prepare('SELECT * FROM customer_orders WHERE tenant_id = ? AND idempotency_key = ?').get(tenant.id, rawKey);
+        if (existing) return ok(res, { ok: true, idempotent: true, order: formatOrderRow(existing, { maskContact }) });
+      }
+      throw err;
+    }
+    const row = db.prepare('SELECT * FROM customer_orders WHERE id = ? AND tenant_id = ?').get(orderId, tenant.id);
+    res.append('Set-Cookie', buildLeadUnlockedCookie(tenant));
+    return ok(res, { ok: true, idempotent: false, order: formatOrderRow(row) }, 201);
+  }));
+
+  router.get('/:slug/orders/by-phone/:phone', wrapAsync(async (req, res) => {
+    const phone = String(req.params.phone || '').trim();
+    if (!isValidChinaPhone(phone)) {
+      return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    }
+    if (req.customerSession && req.customerSession.phone !== phone) {
+      return fail(res, 403, '只能查询自己手机号下的订单');
+    }
+    const maskContact = !req.customerSession;
+    if (maskContact && !checkPublicPhoneQueryLimit(getClientIp(req), 'orders')) {
+      return fail(res, 429, '今天查询次数已用完，请明天再试，或拨打门店电话');
+    }
+    const db = getDb();
+    const rows = db.prepare(`
+      SELECT * FROM customer_orders
+      WHERE tenant_id = ? AND customer_phone = ?
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 50
+    `).all(req.tenant.id, phone);
+    const orders = rows.map((r) => formatOrderRow(r, { maskContact }));
+    return ok(res, { orders, total: orders.length, masked: maskContact });
   }));
 
   // ---------- 15. GET /:slug/leads/receipt/:token ----------
@@ -2902,6 +3251,11 @@ export function createTenantPublicRouter(options = {}) {
     const roomUrl = String(body.roomUrl || '').trim();
     const items = Array.isArray(body.items) ? body.items : [];
     const anonId = normalizeAnonId(body.anonId || req.headers['x-anon-id']);
+    const rawPhone = String(body.customerPhone || body.phone || req.customerSession?.phone || '').trim();
+    if (!req.customerSession && rawPhone && !isValidChinaPhone(rawPhone)) {
+      return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    }
+    const customerPhone = req.customerSession?.phone || rawPhone;
 
     const sceneId = newId('scene');
     const shareToken = `sc_${crypto.randomBytes(10).toString('hex')}`;
@@ -2918,7 +3272,7 @@ export function createTenantPublicRouter(options = {}) {
       tenant.id,
       req.customerSession?.userId || null,
       anonId || null,
-      req.customerSession?.phone || '',
+      customerPhone,
       title,
       roomUrl,
       JSON.stringify(items),
@@ -2936,7 +3290,32 @@ export function createTenantPublicRouter(options = {}) {
     }, 201);
   }));
 
+  const listScenesByPhone = wrapAsync(async (req, res, phoneRaw) => {
+    const phone = String(phoneRaw || '').trim();
+    if (!isValidChinaPhone(phone)) {
+      return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    }
+    if (req.customerSession && req.customerSession.phone !== phone) {
+      return fail(res, 403, '只能查询自己手机号的方案');
+    }
+    const maskContact = !req.customerSession;
+    if (maskContact && !checkPublicPhoneQueryLimit(getClientIp(req), 'scenes')) {
+      return fail(res, 429, '今天查询次数已用完，请明天再试，或拨打门店电话');
+    }
+    const db = getDb();
+    const rows = db.prepare(`
+      SELECT * FROM scenes
+      WHERE tenant_id = ? AND customer_phone = ?
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 30
+    `).all(req.tenant.id, phone);
+    return ok(res, { scenes: rows.map((r) => formatSceneRow(r, { maskCustomerPhone: maskContact })) });
+  });
+
   router.get('/:slug/scenes', wrapAsync(async (req, res) => {
+    const phoneParam = String(req.query.phone || '').trim();
+    if (phoneParam) return listScenesByPhone(req, res, phoneParam);
+
     const db = getDb();
     const tenant = req.tenant;
     const anonId = normalizeAnonId(req.query.anonId || req.headers['x-anon-id']);
@@ -2946,19 +3325,54 @@ export function createTenantPublicRouter(options = {}) {
       rows = db.prepare(`
         SELECT * FROM scenes
         WHERE tenant_id = ? AND (user_id = ? OR customer_phone = ?)
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, rowid DESC
         LIMIT 30
       `).all(tenant.id, req.customerSession.userId, req.customerSession.phone);
     } else if (anonId) {
       rows = db.prepare(`
         SELECT * FROM scenes
         WHERE tenant_id = ? AND anon_id = ?
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, rowid DESC
         LIMIT 30
       `).all(tenant.id, anonId);
     }
 
-    return ok(res, { scenes: rows.map((r) => formatSceneRow(r)) });
+    return ok(res, { scenes: rows.map((r) => formatSceneRow(r, { maskCustomerPhone: !req.customerSession })) });
+  }));
+
+  router.get('/:slug/scenes/by-phone/:phone', wrapAsync(async (req, res) => listScenesByPhone(req, res, req.params.phone)));
+
+  // ---------- 17b. PATCH / DELETE /:slug/scenes/:sceneId（方案更新/删除，严格归属校验） ----------
+  router.patch('/:slug/scenes/:sceneId', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenant = req.tenant;
+    const body = req.body || {};
+    const row = db.prepare('SELECT * FROM scenes WHERE id = ? AND tenant_id = ?').get(String(req.params.sceneId || ''), tenant.id);
+    if (!row) return fail(res, 404, '未找到该搭配方案');
+    if (!isSceneOwner(row, req, body.anonId)) {
+      return fail(res, 403, '无权修改该搭配方案');
+    }
+    const nextTitle = (body.title !== undefined || body.name !== undefined)
+      ? String(body.title ?? body.name ?? '').trim().slice(0, 80)
+      : row.title;
+    const nextRoomUrl = body.roomUrl !== undefined ? String(body.roomUrl || '').trim() : row.room_url;
+    const nextItems = Array.isArray(body.items) ? body.items : safeJsonParse(row.items_json, []);
+    db.prepare('UPDATE scenes SET title = ?, room_url = ?, items_json = ? WHERE id = ? AND tenant_id = ?')
+      .run(nextTitle || row.title, nextRoomUrl, JSON.stringify(Array.isArray(nextItems) ? nextItems : []), row.id, tenant.id);
+    const updated = db.prepare('SELECT * FROM scenes WHERE id = ? AND tenant_id = ?').get(row.id, tenant.id);
+    return ok(res, { scene: formatSceneRow(updated) });
+  }));
+
+  router.delete('/:slug/scenes/:sceneId', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenant = req.tenant;
+    const row = db.prepare('SELECT * FROM scenes WHERE id = ? AND tenant_id = ?').get(String(req.params.sceneId || ''), tenant.id);
+    if (!row) return fail(res, 404, '未找到该搭配方案');
+    if (!isSceneOwner(row, req, req.body?.anonId || req.query?.anonId)) {
+      return fail(res, 403, '无权删除该搭配方案');
+    }
+    db.prepare('DELETE FROM scenes WHERE id = ? AND tenant_id = ?').run(row.id, tenant.id);
+    return ok(res, { deleted: true, id: row.id });
   }));
 
   router.get('/:slug/scenes/shared/:shareToken', wrapAsync(async (req, res) => {

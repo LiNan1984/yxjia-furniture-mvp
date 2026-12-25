@@ -269,6 +269,34 @@ export async function mount(root, ctx) {
   const heroWrap = el('div', {}, [buildHero(ctx)]);
   stack.appendChild(heroWrap);
 
+  // 首次访问 vs 回访引导（visit 标记由 app.js 按租户写入 localStorage）
+  const visit = ctx.visit || {};
+  if (visit.firstVisit) {
+    stack.appendChild(el('div', {
+      id: 'ax-first-visit-hint',
+      class: 'card',
+      'data-visit': 'first',
+      style: 'margin-top:10px;',
+    }, [
+      el('div.card__body.tiny.muted', {
+        text: '第一次来？先拍一张客厅照，或点下面样板客厅，30 秒看看家具摆进您家的效果。',
+        style: 'line-height:1.7;',
+      }),
+    ]));
+  } else if (Number(visit.visitCount) > 1) {
+    stack.appendChild(el('div', {
+      id: 'ax-revisit-hint',
+      class: 'card',
+      'data-visit': 'revisit',
+      style: 'margin-top:10px;',
+    }, [
+      el('div.card__body.tiny.muted', {
+        text: `欢迎回来，这是您第 ${visit.visitCount} 次来访，之前的方案和试摆记录都还留着。`,
+        style: 'line-height:1.7;',
+      }),
+    ]));
+  }
+
   // ---------- 上传客厅照卡（第一 CTA）----------
   const openUpload = () => {
     if (typeof ctx.openUpload === 'function') ctx.openUpload();

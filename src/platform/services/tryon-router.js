@@ -40,6 +40,7 @@ function getOrCreateJobEmitter(jobId) {
     entry = {
       emitter: new EventEmitter(),
       lastEvent: null,
+      history: [],
       cleanupTimer: null,
     };
     entry.emitter.setMaxListeners(50);
@@ -51,6 +52,8 @@ function getOrCreateJobEmitter(jobId) {
 function emitJobEvent(jobId, eventName, payload) {
   const entry = getOrCreateJobEmitter(jobId);
   entry.lastEvent = { event: eventName, data: payload, ts: Date.now() };
+  entry.history.push(entry.lastEvent);
+  if (entry.history.length > 50) entry.history.shift();
   entry.emitter.emit('update', entry.lastEvent);
 
   if (eventName === 'completed' || eventName === 'failed') {
@@ -969,6 +972,30 @@ export async function enqueueTryonJob({
     String(qualityTier || 'standard'),
   ].join('|'));
 
+  // 0. 并发/重复提交去重：同一访客对同一 cache_key 已有进行中任务时复用，不重复建任务与扣额
+  const inflight = db.prepare(`
+    SELECT id, status, progress_pct, stage_text
+    FROM tryon_jobs
+    WHERE tenant_id = ?
+      AND cache_key = ?
+      AND status IN ('queued', 'running')
+      AND COALESCE(user_id, '') = ?
+      AND COALESCE(anon_id, '') = ?
+    ORDER BY created_at DESC
+    LIMIT 1
+  `).get(tenantId, cacheKey, userId || '', anonId || '');
+  if (inflight) {
+    return {
+      jobId: inflight.id,
+      status: inflight.status,
+      cacheHit: false,
+      deduped: true,
+      progressPct: inflight.progress_pct,
+      stageText: inflight.stage_text,
+      billingTenantId,
+    };
+  }
+
   // 1. 内容寻址缓存命中：零成本秒回、不扣配额
   // 当生产环境配置了真实国内生图 Key 时，强制仅复用 real_ai 缓存，严防 preview_fallback 毒化生产缓存
   const requireRealAiCache = hasRealTryonProviderConfigured();
@@ -1181,18 +1208,19 @@ export function subscribeTryonJob(jobId, listener) {
   if (!jobId || typeof listener !== 'function') return () => {};
 
   const entry = getOrCreateJobEmitter(jobId);
-  entry.emitter.on('update', listener);
-
-  // 若订阅时已有最新进度或数据库已终态，立即补推一次避免竞态漏帧
   const snapshot = getTryonJob(jobId);
   if (snapshot && (snapshot.status === 'completed' || snapshot.status === 'failed')) {
     setImmediate(() => {
       listener({ event: snapshot.status, data: snapshot, ts: Date.now() });
     });
-  } else if (entry.lastEvent) {
-    const cachedEvt = entry.lastEvent;
-    setImmediate(() => listener(cachedEvt));
+    return () => {};
   }
+
+  // 同步补发订阅前已产生的事件，避免快速任务漏掉早期阶段；单线程下与 on('update') 之间无竞态窗口
+  for (const evt of entry.history) {
+    try { listener(evt); } catch { /* 单个订阅者异常不影响其他订阅 */ }
+  }
+  entry.emitter.on('update', listener);
 
   return () => {
     entry.emitter.off('update', listener);

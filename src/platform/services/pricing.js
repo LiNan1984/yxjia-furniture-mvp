@@ -62,6 +62,7 @@ export function formatFenToYuanText(fen, { suffix = '' } = {}) {
  * @param {object|null} [options.listing=null] - store_catalog_listings 覆写行
  * @param {string} [options.dealerTier='B'] - 经销商等级（A/B/C）
  * @param {boolean} [options.passcodeUnlocked=false] - 是否已输入私密新品馆口令
+ * @param {object} [options.privacyConfig={}] - 租户隐私配置（用于剥离 showroomPasscode 明文）
  */
 export function formatProductForViewer(product, options = {}) {
   if (!product) return null;
@@ -74,6 +75,7 @@ export function formatProductForViewer(product, options = {}) {
     listing = null,
     dealerTier = 'B',
     passcodeUnlocked = false,
+    privacyConfig = {},
   } = options;
 
   const policy = parseJsonSafe(tenantPricingPolicy, {}) || {};
@@ -224,6 +226,18 @@ export function formatProductForViewer(product, options = {}) {
       dto.wholesalePriceFen = baseWholesaleFen;
       dto.costPriceFen = baseCostFen;
     }
+  }
+
+  // 展厅口令明文绝不允许随商品文案外泄（如副标题「展厅口令 8899 专享」）
+  const exactPasscode = String(privacyConfig?.showroomPasscode || '').trim();
+  if (exactPasscode && exactPasscode.length >= 3) {
+    const scrub = (v) => {
+      if (typeof v === 'string') return v.split(exactPasscode).join('****');
+      if (Array.isArray(v)) return v.map(scrub);
+      if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, val]) => [k, scrub(val)]));
+      return v;
+    };
+    return scrub(dto);
   }
 
   return dto;

@@ -900,7 +900,9 @@ export function initChat(ctx) {
     if (!views || !host || !host.lastElementChild) return true;
     const vr = views.getBoundingClientRect();
     const lr = host.lastElementChild.getBoundingClientRect();
-    return lr.bottom >= vr.top;
+    // 只有最后一条消息在可视区内才跟随；首屏时时间线还在折叠线以下，
+    // ResizeObserver 首次回调若只看 lr.bottom >= vr.top 会把首页直接顶到最底。
+    return lr.top < vr.bottom && lr.bottom > vr.top;
   }
 
   function scrollToEnd() {

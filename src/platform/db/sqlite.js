@@ -686,6 +686,42 @@ function runSchemaMigrations(db) {
   ensureColumn(db, 'leads_appointments', 'first_contacted_at', 'TEXT');
   ensureColumn(db, 'leads_appointments', 'reclaimed_count', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_leads_pool_claim ON leads_appointments(tenant_id, status, assigned_user_id, claimed_at);');
+
+  // D04 长期体验增量表：租户隔离订单 + 试摆手机号索引（只增表，不改既有 21 张表结构）
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS customer_orders (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      user_id TEXT,
+      anon_id TEXT,
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      product_id TEXT NOT NULL DEFAULT '',
+      product_name TEXT NOT NULL DEFAULT '',
+      product_price_fen INTEGER NOT NULL DEFAULT 0,
+      address TEXT NOT NULL DEFAULT '',
+      spec TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT '待联系',
+      idempotency_key TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_orders_idem
+      ON customer_orders(tenant_id, idempotency_key) WHERE idempotency_key != '';
+    CREATE INDEX IF NOT EXISTS idx_customer_orders_phone
+      ON customer_orders(tenant_id, customer_phone, created_at DESC);
+    CREATE TABLE IF NOT EXISTS tryon_phone_index (
+      tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, job_id, phone)
+    );
+    CREATE INDEX IF NOT EXISTS idx_tryon_phone_lookup
+      ON tryon_phone_index(tenant_id, phone, created_at DESC);
+  `);
 }
 
 function resolveDbPath(customPath) {

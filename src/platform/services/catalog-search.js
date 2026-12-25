@@ -632,11 +632,12 @@ export function searchTenantCatalog(tenantId, options = {}) {
   }
 
   const db = getDb();
-  const tenant = db.prepare('SELECT id, pricing_policy_json FROM tenants WHERE id = ?').get(tenantId);
+  const tenant = db.prepare('SELECT id, pricing_policy_json, privacy_config_json FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) {
     return emptyResult('no_match');
   }
   const pricingPolicy = safeJsonParse(tenant.pricing_policy_json, {}) || {};
+  const privacyConfig = safeJsonParse(tenant.privacy_config_json, {}) || {};
 
   // 合并显式参数与口语抽取参数（显式传参优先；若带精确货号则不按品类误切）
   const hasExplicitLegacyCode = autoExtractIntent && extractedIntent.legacyCodes.length > 0;
@@ -912,6 +913,7 @@ export function searchTenantCatalog(tenantId, options = {}) {
       listing,
       dealerTier,
       passcodeUnlocked,
+      privacyConfig,
     });
   });
 

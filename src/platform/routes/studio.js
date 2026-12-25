@@ -713,8 +713,14 @@ function buildProductInsertRecord(tenantId, input, defaultStatus = 'on_sale') {
   const materialTags = Array.isArray(input.materialTags) && input.materialTags.length ? input.materialTags : inferred.materialTags;
   const sceneTags = Array.isArray(input.sceneTags) && input.sceneTags.length ? input.sceneTags : inferred.sceneTags;
 
-  const coverImage = String(input.coverImage || input.image || '').trim() || CATEGORY_FALLBACK_IMAGE[categoryId] || '/images/sofa-1.jpg';
-  const gallery = Array.isArray(input.gallery) && input.gallery.length ? input.gallery : [coverImage];
+  const rawCover = String(input.coverImage || input.image || '').trim();
+  const coverImage = (rawCover && isSafeImageUrl(rawCover, tenantId))
+    ? rawCover
+    : (CATEGORY_FALLBACK_IMAGE[categoryId] || '/images/sofa-1.jpg');
+  const rawGallery = Array.isArray(input.gallery)
+    ? input.gallery.map((u) => String(u || '').trim()).filter((u) => u && isSafeImageUrl(u, tenantId))
+    : [];
+  const gallery = rawGallery.length ? rawGallery : [coverImage];
   const craftProof = input.craftProof && typeof input.craftProof === 'object' ? input.craftProof : {};
   const showroomLevel = VALID_SHOWROOM_LEVELS.has(input.showroomLevel) ? input.showroomLevel : 'public';
   const status = VALID_PRODUCT_STATUSES.has(input.status) ? input.status : defaultStatus;
@@ -1661,6 +1667,9 @@ export function createStudioRouter(options = {}) {
     if (explicitCover && !isSafeImageUrl(explicitCover, tenantId)) {
       return fail(res, 400, '商品主图地址不合法，仅允许站内图片、本租户上传图或安全公网 HTTPS 链接');
     }
+    if (Array.isArray(body.gallery) && body.gallery.some((u) => !isSafeImageUrl(String(u || '').trim(), tenantId))) {
+      return fail(res, 400, '商品相册图片地址不合法，仅允许站内图片、本租户上传图或安全公网 HTTPS 链接');
+    }
 
     const rec = buildProductInsertRecord(tenantId, body, 'on_sale');
     withTransaction((tx) => {
@@ -1738,6 +1747,9 @@ export function createStudioRouter(options = {}) {
     const coverImage = body.coverImage !== undefined ? String(body.coverImage).trim() : existing.cover_image;
     if (body.coverImage !== undefined && coverImage && !isSafeImageUrl(coverImage, tenantId)) {
       return fail(res, 400, '商品主图地址不合法，仅允许站内图片、本租户上传图或安全 HTTPS 图片链接');
+    }
+    if (Array.isArray(body.gallery) && body.gallery.some((u) => !isSafeImageUrl(String(u || '').trim(), tenantId))) {
+      return fail(res, 400, '商品相册图片地址不合法，仅允许站内图片、本租户上传图或安全公网 HTTPS 链接');
     }
     const gallery = Array.isArray(body.gallery) ? body.gallery : safeJsonParse(existing.gallery_json, []);
     const craftProof = body.craftProof && typeof body.craftProof === 'object'

@@ -16,6 +16,8 @@ import {
   getStoreInfo,
 } from './chat-guide-agent.js';
 import { pushOrderToWechat } from './serverchan.js';
+import { traceMiddleware } from './platform/services/trace.js';
+import { accessLogMiddleware, logError } from './platform/services/logger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -548,6 +550,12 @@ function ok(res, data, status = 200) {
 function fail(res, status, message) {
   /** @type {ApiResponse} */
   const body = { success: false, error: message };
+  // 429 统一带 Retry-After + retryAfterSeconds，客户端和前端能告诉顾客「过多久再来」
+  if (status === 429) {
+    const retryAfterSeconds = 3600;
+    if (!res.headersSent) res.setHeader('Retry-After', String(retryAfterSeconds));
+    body.retryAfterSeconds = retryAfterSeconds;
+  }
   res.status(status).json(body);
 }
 
@@ -1364,6 +1372,12 @@ async function callSceneImageAI({ product, productBuffer, style }) {
 // ---------- App ----------
 
 const app = express();
+app.disable('x-powered-by');
+
+// 可观测性：统一 requestId 传播（X-Request-Id 透传/生成 + 响应头回写）+ /api 访问日志（结构化 JSON、敏感字段脱敏）
+// 必须在 express.json 之前：请求体解析失败（400/413）也属于本请求，同样需要 X-Request-Id 与访问日志。
+app.use(traceMiddleware());
+app.use(accessLogMiddleware());
 
 app.use(express.json({ limit: '10mb' }));
 
@@ -1583,9 +1597,11 @@ app.post('/api/chat/guide', async (req, res) => {
 
     const ip = getClientIp(req);
     if (!checkChatGuideLimit(ip)) {
+      res.setHeader('Retry-After', '3600');
       return res.status(429).json({
         success: false,
         error: `今日导购次数已用完（每天 ${CHAT_GUIDE_LIMIT} 次），请明天再试或拨打门店电话 13359140982`,
+        retryAfterSeconds: 3600,
       });
     }
 
@@ -1611,9 +1627,11 @@ app.post('/api/chat/guide/stream', async (req, res) => {
 
   const ip = getClientIp(req);
   if (!checkChatGuideLimit(ip)) {
+    res.setHeader('Retry-After', '3600');
     return res.status(429).json({
       success: false,
       error: `今日导购次数已用完（每天 ${CHAT_GUIDE_LIMIT} 次），请明天再试或拨打门店电话 13359140982`,
+      retryAfterSeconds: 3600,
     });
   }
 
@@ -2457,6 +2475,24 @@ app.post('/api/orders', (req, res) => {
 
   try {
     const container = loadOrdersContainer();
+    // 弱网/双击重复提交幂等：同手机号 + 同商品 + 同内容 60 秒内只落一单，回原单并标记 idempotent
+    const orderSig = (o) => [o.phone, o.productId, o.name, o.address || '来店自提', o.spec || '', o.note || '', o.quantity || 1].join('|');
+    const wantSig = orderSig({
+      phone: req.body.phone.trim(),
+      productId: req.body.productId,
+      name: req.body.name.trim(),
+      address: req.body.address || '来店自提',
+      spec: req.body.spec || '',
+      note: req.body.note || '',
+      quantity: req.body.quantity || 1,
+    });
+    const recentDup = container.orders.find(
+      (o) => orderSig(o) === wantSig && Date.now() - new Date(o.createdAt).getTime() < 60 * 1000
+    );
+    if (recentDup) {
+      res.setHeader('Idempotency-Replayed', 'true');
+      return ok(res, { ok: true, order: recentDup, idempotent: true });
+    }
     const order = {
       id: 'O' + Date.now().toString().slice(-8) + Math.random().toString(36).slice(2, 5).toUpperCase(),
       name: req.body.name.trim(),
@@ -2589,6 +2625,16 @@ app.post('/api/appointments', (req, res) => {
 
   try {
     const container = loadAppointmentsContainer();
+    // 弱网/双击重复提交幂等：同手机号 + 同日期时段 + 同内容 60 秒内只留一条预约
+    const apptSig = (a) => [a.phone, a.date, a.slot, a.name, (a.productIds || []).join(','), a.note || ''].join('|');
+    const wantSig = apptSig({ phone, date, slot, name, productIds, note });
+    const recentDup = (container.appointments || []).find(
+      (a) => apptSig(a) === wantSig && Date.now() - new Date(a.createdAt).getTime() < 60 * 1000
+    );
+    if (recentDup) {
+      res.setHeader('Idempotency-Replayed', 'true');
+      return ok(res, { ok: true, appointment: recentDup, idempotent: true });
+    }
     const appointment = {
       id: 'A' + Date.now().toString().slice(-8) + Math.random().toString(36).slice(2, 5).toUpperCase(),
       name,
@@ -4504,6 +4550,9 @@ app.use((err, req, res, next) => {
   if (err && err.type === 'entity.parse.failed') {
     return fail(res, 400, '请求体不是合法 JSON');
   }
+  if (err && err.type === 'entity.too.large') {
+    return fail(res, 413, '请求内容过大，请精简后再试');
+  }
   return next(err);
 });
 
@@ -4664,6 +4713,22 @@ try {
 // 404 fallback for API
 app.use('/api', (req, res) => {
   fail(res, 404, 'API 不存在');
+});
+
+// 兜底错误处理：漏网异常（含平台路由）只回人话 JSON，绝不把堆栈/内部路径泄露给顾客
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = Number(err?.status) >= 400 && Number(err?.status) < 600 ? Number(err.status) : 500;
+  const safePath = String(req.originalUrl || req.url || '').split('?')[0];
+  logError('http.error', {
+    requestId: req.requestId || '',
+    method: req.method,
+    path: safePath,
+    status,
+    error: err?.message || String(err),
+  });
+  if (status >= 500) console.error('[http.error]', err?.stack || err);
+  return fail(res, status, status >= 500 ? '服务繁忙，请稍后再试' : '请求无法处理，请稍后再试');
 });
 
 // ---------- 进程级兜底：单个 rejection 不许搞垮整家店的服务 ----------

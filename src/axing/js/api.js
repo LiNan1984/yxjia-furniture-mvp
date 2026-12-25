@@ -470,6 +470,7 @@ export const api = {
     preset = '',
     prompt = '',
     qualityTier = 'standard',
+    phone = '',
   }) => {
     const anonId = getAnonId();
     if (room instanceof Blob) {
@@ -485,6 +486,7 @@ export const api = {
       if (prompt) fd.append('prompt', prompt);
       if (qualityTier) fd.append('qualityTier', qualityTier);
       if (anonId) fd.append('anonId', anonId);
+      if (phone) fd.append('phone', phone);
       return req(`${apiPrefix()}/tryon/jobs`, { method: 'POST', body: fd });
     }
     return req(`${apiPrefix()}/tryon/jobs`, json({
@@ -498,6 +500,7 @@ export const api = {
       prompt: prompt || '',
       qualityTier,
       anonId,
+      phone: phone || undefined,
     }));
   },
   getTryonJob: (jobId) => req(`${apiPrefix()}/tryon/jobs/${encodeURIComponent(jobId)}`),
@@ -510,6 +513,12 @@ export const api = {
     const anonId = getAnonId();
     const q = anonId ? `?anonId=${encodeURIComponent(anonId)}` : '';
     return req(`${apiPrefix()}/tryon/jobs${q}`);
+  },
+  tryonHistory: (phone, limit = 20) => {
+    const qs = new URLSearchParams();
+    if (phone) qs.set('phone', phone);
+    qs.set('limit', String(limit));
+    return req(`${apiPrefix()}/tryon/history?${qs.toString()}`);
   },
 
   // 线索 / 预约 / 小样申领 / 视频看厂 / 选配确认单
@@ -558,6 +567,7 @@ export const api = {
 
   // 下单（保留向后兼容）
   createOrder: (payload) => req(`${apiPrefix()}/orders`, json(payload)),
+  ordersByPhone: (phone) => req(`${apiPrefix()}/orders/by-phone/${encodeURIComponent(phone)}`),
 
   // 到店预约
   createAppointment: (payload) => {
@@ -636,6 +646,13 @@ export const api = {
       ...payload,
       anonId: getAnonId() || undefined,
     })),
+  updateScene: (sceneId, payload) => req(`${apiPrefix()}/scenes/${encodeURIComponent(sceneId)}`, {
+    ...json({ ...payload, anonId: getAnonId() || undefined }),
+    method: 'PATCH',
+  }),
+  deleteScene: (sceneId) => req(`${apiPrefix()}/scenes/${encodeURIComponent(sceneId)}`, {
+    method: 'DELETE',
+  }),
 
   // 非标家具规则算价
   priceCalc: async (payload) => {
