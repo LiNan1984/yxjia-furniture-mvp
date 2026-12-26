@@ -9,6 +9,8 @@
  *   - 访问日志由 accessLogMiddleware 在 res finish 时输出，仅覆盖 /api 前缀避免噪音。
  */
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
+const MAX_LOG_BUFFER = 500;
+const logBuffer = [];
 
 const SENSITIVE_KEY_RE = /(phone|mobile|passcode|password|secret|token|api[_-]?key|authorization|cookie|idcard|id_card|openid|verifycode|verify_code|code)/i;
 const PHONE_RE = /(?<!\d)(1[3-9]\d)(\d{4})(\d{4})(?!\d)/g;
@@ -23,6 +25,7 @@ export function redact(value, depth = 0, seen = new WeakSet()) {
   if (value == null) return value;
   if (depth > 4) return '[deep]';
   if (typeof value === 'string') return maskPhone(value);
+  if (typeof value === 'bigint') return value.toString();
   if (typeof value !== 'object') return value;
   if (seen.has(value)) return '[circular]';
   seen.add(value);
@@ -49,20 +52,49 @@ export function shouldLog(level) {
 
 function write(level, msg, fields) {
   try {
-    if (!shouldLog(level)) return;
     const safeFields = fields && typeof fields === 'object' ? redact(fields) : {};
+    const entry = { ts: new Date().toISOString(), level, msg: maskPhone(String(msg)), ...safeFields };
+    // 入内存有界环形缓冲（已全量脱敏，供 /api/ops/logs 检索）
+    logBuffer.push(entry);
+    if (logBuffer.length > MAX_LOG_BUFFER) logBuffer.splice(0, logBuffer.length - MAX_LOG_BUFFER);
+
+    if (!shouldLog(level)) return;
     if (String(process.env.LOG_JSON || '1') === '0') {
       const tail = Object.keys(safeFields).length ? ` ${JSON.stringify(safeFields)}` : '';
       const fn = level === 'error' ? console.error : (level === 'warn' ? console.warn : console.log);
-      fn(`[${level}] ${maskPhone(msg)}${tail}`);
+      fn(`[${level}] ${entry.msg}${tail}`);
       return;
     }
-    const line = JSON.stringify({ ts: new Date().toISOString(), level, msg: String(msg), ...safeFields });
+    const line = JSON.stringify(entry);
     const fn = level === 'error' ? console.error : (level === 'warn' ? console.warn : console.log);
     fn(line);
   } catch {
     /* 日志永不影响业务 */
   }
+}
+
+/** 查询近期已脱敏结构化日志（按级别 / traceId / 租户 / 关键词过滤） */
+export function queryLogs({ level = '', traceId = '', tenant = '', q = '', limit = 100 } = {}) {
+  const safeLimit = Math.min(300, Math.max(1, parseInt(limit, 10) || 100));
+  const minLvl = level && LEVELS[String(level).toLowerCase()] ? LEVELS[String(level).toLowerCase()] : 0;
+  const tid = String(traceId || '').trim();
+  const slug = String(tenant || '').trim().toLowerCase();
+  const kw = String(q || '').trim().toLowerCase();
+
+  const matched = [];
+  for (let i = logBuffer.length - 1; i >= 0 && matched.length < safeLimit; i -= 1) {
+    const row = logBuffer[i];
+    if (minLvl && (LEVELS[row.level] || 0) < minLvl) continue;
+    if (tid && row.requestId !== tid && row.traceId !== tid) continue;
+    if (slug && String(row.tenant || '').toLowerCase() !== slug) continue;
+    if (kw) {
+      let hay = '';
+      try { hay = JSON.stringify(row).toLowerCase(); } catch { hay = String(row.msg || '').toLowerCase(); }
+      if (!hay.includes(kw)) continue;
+    }
+    matched.push(row);
+  }
+  return { logs: matched, totalBuffered: logBuffer.length };
 }
 
 export const logDebug = (msg, fields) => write('debug', msg, fields);
@@ -94,4 +126,4 @@ export function accessLogMiddleware() {
   };
 }
 
-export default { maskPhone, redact, shouldLog, logDebug, logInfo, logWarn, logError, accessLogMiddleware };
+export default { maskPhone, redact, shouldLog, queryLogs, logDebug, logInfo, logWarn, logError, accessLogMiddleware };

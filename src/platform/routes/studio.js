@@ -62,6 +62,16 @@ import {
   dispatchDailyBriefing,
   listRecentBriefings,
 } from '../services/daily-briefing.js';
+import { invalidateTenantCache } from '../services/semantic-cache.js';
+import {
+  ROLE_LABELS,
+  getPermissionMap,
+  hasPermission,
+  listRoleMatrix,
+  writeAuditLog,
+  queryAuditLogs,
+} from '../services/rbac.js';
+import { getTokenEconomicsSummary } from '../services/token-economics.js';
 import {
   claimLead,
   reclaimStaleLeads,
@@ -1355,6 +1365,15 @@ export function createStudioRouter(options = {}) {
     const tenantId = req.tenant.id;
     const body = req.body || {};
 
+    // 高危安全策略（私密口令 / 定价模式 / 经销商阶梯折扣）仅限 owner 修改
+    const touchingSecurity = Boolean(
+      (body.privacyConfig && typeof body.privacyConfig === 'object' && body.privacyConfig.showroomPasscode !== undefined)
+      || (body.pricingPolicy && typeof body.pricingPolicy === 'object' && (body.pricingPolicy.mode !== undefined || body.pricingPolicy.dealerTiers !== undefined || body.pricingPolicy.guideFloorRatio !== undefined))
+    );
+    if (touchingSecurity && !hasPermission(req.memberRole, 'settings.security')) {
+      return fail(res, 403, '修改展厅私密口令或核心定价策略仅限店铺主理人（owner）操作');
+    }
+
     // 防 Webhook SSRF：校验 notifyConfig 中的外连 Webhook 地址必须为公网安全 HTTPS
     if (body.notifyConfig && typeof body.notifyConfig === 'object') {
       const wecomUrl = String(body.notifyConfig.wecomWebhookUrl || '').trim();
@@ -1441,6 +1460,20 @@ export function createStudioRouter(options = {}) {
 
       return tx.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
     }, db);
+
+    invalidateTenantCache(updated.slug, ['catalog', 'chat_faq', 'prompt_prefix']);
+    writeAuditLog({
+      tenantId,
+      actorUserId: req.studioUser.id,
+      actorPhone: req.studioUser.phone,
+      actorRole: req.memberRole,
+      action: touchingSecurity ? 'settings.security_update' : 'settings.brand_update',
+      targetType: 'tenant',
+      targetId: tenantId,
+      diff: { fields: Object.keys(body).slice(0, 20) },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
 
     return ok(res, { tenant: formatStudioTenant(updated) });
   }));
@@ -1654,7 +1687,7 @@ export function createStudioRouter(options = {}) {
     });
   }));
 
-  router.post('/products', wrapAsync(async (req, res) => {
+  router.post('/products', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.tenant.id;
     const body = req.body || {};
@@ -1682,6 +1715,19 @@ export function createStudioRouter(options = {}) {
     const row = db.prepare('SELECT * FROM products WHERE id = ? AND tenant_id = ?').get(rec.id, tenantId);
     const skuMap = fetchSkusByProductIds(db, [rec.id], req.memberRole);
     const pricingPolicy = safeJsonParse(req.tenant.pricing_policy_json, {}) || {};
+    invalidateTenantCache(req.tenant.slug, ['catalog', 'chat_faq']);
+    writeAuditLog({
+      tenantId,
+      actorUserId: req.studioUser.id,
+      actorPhone: req.studioUser.phone,
+      actorRole: req.memberRole,
+      action: 'product.create',
+      targetType: 'product',
+      targetId: rec.id,
+      diff: { name: rec.name, categoryId: rec.categoryId },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
     return ok(res, {
       product: stripGuideSensitivePrices(
         {
@@ -1693,7 +1739,7 @@ export function createStudioRouter(options = {}) {
     }, 201);
   }));
 
-  router.patch('/products/:id', wrapAsync(async (req, res) => {
+  router.patch('/products/:id', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.tenant.id;
     const prodId = req.params.id;
@@ -1825,6 +1871,19 @@ export function createStudioRouter(options = {}) {
     const updated = db.prepare('SELECT * FROM products WHERE id = ? AND tenant_id = ?').get(prodId, tenantId);
     const skuMap = fetchSkusByProductIds(db, [prodId], req.memberRole);
     const pricingPolicy = safeJsonParse(req.tenant.pricing_policy_json, {}) || {};
+    invalidateTenantCache(req.tenant.slug, ['catalog', 'chat_faq']);
+    writeAuditLog({
+      tenantId,
+      actorUserId: req.studioUser.id,
+      actorPhone: req.studioUser.phone,
+      actorRole: req.memberRole,
+      action: 'product.update',
+      targetType: 'product',
+      targetId: prodId,
+      diff: { fields: Object.keys(body).slice(0, 15) },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
     return ok(res, {
       product: stripGuideSensitivePrices({
         ...formatProductForViewer(updated, { viewerRole: req.memberRole, tenantPricingPolicy: pricingPolicy }),
@@ -1846,6 +1905,7 @@ export function createStudioRouter(options = {}) {
       syncProductSkusTx(tx, tenantId, prodId, skusInput, req.memberRole);
     }, db);
 
+    invalidateTenantCache(req.tenant.slug, ['catalog', 'chat_faq']);
     const skuMap = fetchSkusByProductIds(db, [prodId], req.memberRole);
     return ok(res, { productId: prodId, skus: skuMap.get(prodId) || [] });
   }));
@@ -1919,11 +1979,24 @@ export function createStudioRouter(options = {}) {
     if (resDel.changes === 0) {
       return fail(res, 404, '未找到该商品');
     }
+    invalidateTenantCache(req.tenant.slug, ['catalog', 'chat_faq']);
+    writeAuditLog({
+      tenantId: req.tenant.id,
+      actorUserId: req.studioUser.id,
+      actorPhone: req.studioUser.phone,
+      actorRole: req.memberRole,
+      action: 'product.delete',
+      targetType: 'product',
+      targetId: req.params.id,
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
     return ok(res, { deleted: true, id: req.params.id });
   }));
 
   router.post(
     '/products/:id/image',
+    requireStudioRoles(['owner', 'operator']),
     maybeMultipart(uploadAny.any()),
     wrapAsync(async (req, res) => {
       const db = getDb();
@@ -1967,6 +2040,7 @@ export function createStudioRouter(options = {}) {
         WHERE id = ? AND tenant_id = ?
       `).run(newImageUrl, JSON.stringify(nextGallery), now, prodId, tenantId);
 
+      invalidateTenantCache(req.tenant.slug, ['catalog', 'chat_faq']);
       return ok(res, { productId: prodId, coverImage: newImageUrl, gallery: nextGallery });
     })
   );
@@ -1974,6 +2048,7 @@ export function createStudioRouter(options = {}) {
   // 3 模极速批量建库：photos / wechat_forward / catalog_import
   router.post(
     '/products/batch-ingest',
+    requireStudioRoles(['owner', 'operator']),
     maybeMultipart(uploadAny.any()),
     wrapAsync(async (req, res) => {
       const db = getDb();
@@ -2154,7 +2229,7 @@ export function createStudioRouter(options = {}) {
     return ok(res, { avatars: rows.map(formatStudioAvatar) });
   }));
 
-  router.post('/avatars/generate', wrapAsync(async (req, res) => {
+  router.post('/avatars/generate', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const body = req.body || {};
     const db = getDb();
     const pricingPolicy = safeJsonParse(req.tenant.pricing_policy_json, {}) || {};
@@ -2322,7 +2397,7 @@ export function createStudioRouter(options = {}) {
     return ok(res, { id: consentId, status: 'revoked', revokedAt: now });
   }));
 
-  router.patch('/avatars/:id', wrapAsync(async (req, res) => {
+  router.patch('/avatars/:id', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.tenant.id;
     const avatarId = req.params.id;
@@ -2567,7 +2642,7 @@ export function createStudioRouter(options = {}) {
     return ok(res, { staff, handovers });
   }));
 
-  router.post('/staff', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+  router.post('/staff', requireStudioRoles(['owner']), wrapAsync(async (req, res) => {
     const db = getDb();
     const body = req.body || {};
     const phone = String(body.phone || '').trim();
@@ -2605,10 +2680,23 @@ export function createStudioRouter(options = {}) {
       return { userId: user.id, phone: user.phone, nickname: user.nickname || nickname, role, status: 'active' };
     }, db);
 
+    writeAuditLog({
+      tenantId: req.tenant.id,
+      actorUserId: req.studioUser.id,
+      actorPhone: req.studioUser.phone,
+      actorRole: req.memberRole,
+      action: 'staff.upsert',
+      targetType: 'user',
+      targetId: created.userId,
+      diff: { role: created.role, phoneMasked: maskPhone(created.phone) },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
+
     return ok(res, { member: created }, 201);
   }));
 
-  router.post('/staff/:userId/handover', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+  router.post('/staff/:userId/handover', requireStudioRoles(['owner']), wrapAsync(async (req, res) => {
     const fromUserId = String(req.params.userId || '').trim();
     const toUserId = String(req.body?.toUserId || '').trim();
     const deactivateSource = req.body?.deactivateSource !== false;
@@ -2622,11 +2710,23 @@ export function createStudioRouter(options = {}) {
       deactivateSource,
       reason,
     });
+    writeAuditLog({
+      tenantId: req.tenant.id,
+      actorUserId: req.studioUser.id,
+      actorPhone: req.studioUser.phone,
+      actorRole: req.memberRole,
+      action: 'staff.handover',
+      targetType: 'user',
+      targetId: fromUserId,
+      diff: { toUserId, deactivateSource, reason },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
     return ok(res, result);
   }));
 
   // ---------- 11. 厂带百店网络 Network ----------
-  router.post('/network/invite', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+  router.post('/network/invite', requireStudioRoles(['owner']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenant = req.tenant;
     const body = req.body || {};
@@ -2670,7 +2770,7 @@ export function createStudioRouter(options = {}) {
     }, 201);
   }));
 
-  router.post('/network/claim', wrapAsync(async (req, res) => {
+  router.post('/network/claim', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const retailer = req.tenant;
     const body = req.body || {};
@@ -2986,7 +3086,7 @@ export function createStudioRouter(options = {}) {
     });
   }));
 
-  router.patch('/network/listings/:listingId', wrapAsync(async (req, res) => {
+  router.patch('/network/listings/:listingId', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.tenant.id;
     const listingId = req.params.listingId;
@@ -3033,6 +3133,7 @@ export function createStudioRouter(options = {}) {
       WHERE id = ? AND retailer_tenant_id = ?
     `).run(isVisible, customName, customRetailFen, customPriceText, sortOrder, now, listingId, tenantId);
 
+    invalidateTenantCache(req.tenant.slug, ['catalog', 'chat_faq']);
     const updated = db.prepare('SELECT * FROM store_catalog_listings WHERE id = ?').get(listingId);
     return ok(res, {
       listing: {
@@ -3194,7 +3295,7 @@ export function createStudioRouter(options = {}) {
   }));
 
   // ---------- 12. 语音管店 Agent (Human-in-the-Loop) ----------
-  router.post('/voice-admin/transcribe', (req, res, next) => {
+  router.post('/voice-admin/transcribe', requireStudioRoles(['owner', 'operator']), (req, res, next) => {
     const ct = String(req.headers['content-type'] || '').toLowerCase();
     if (ct.includes('multipart/form-data')) {
       return uploadAudio.fields([{ name: 'audio', maxCount: 1 }, { name: 'file', maxCount: 1 }])(req, res, (err) => {
@@ -3269,7 +3370,7 @@ export function createStudioRouter(options = {}) {
     });
   }));
 
-  router.post('/voice-admin/preview', wrapAsync(async (req, res) => {
+  router.post('/voice-admin/preview', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
     const commandText = String(req.body?.commandText || req.body?.command || '').trim();
     const preview = previewVoiceCommand({
       tenantId: req.tenant.id,
@@ -3299,6 +3400,139 @@ export function createStudioRouter(options = {}) {
     const limit = Math.min(Math.max(1, parseInt(req.query.limit || '20', 10) || 20), 100);
     const ops = listVoiceOps(req.tenant.id, { limit });
     return ok(res, { ops });
+  }));
+
+  // ---------- 12. RBAC 权限矩阵 / ROI 漏斗 / 报价单核销 / 审计日志 ----------
+  router.get('/permissions', wrapAsync(async (req, res) => {
+    return ok(res, {
+      role: req.memberRole,
+      roleLabel: ROLE_LABELS[req.memberRole] || req.memberRole,
+      permissions: getPermissionMap(req.memberRole),
+      matrix: listRoleMatrix(),
+    });
+  }));
+
+  router.get('/roi', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenantId = req.tenant.id;
+    const tryons = Number(db.prepare('SELECT COUNT(*) AS cnt FROM tryon_jobs WHERE tenant_id = ?').get(tenantId)?.cnt) || 0;
+    const leads = Number(db.prepare('SELECT COUNT(*) AS cnt FROM leads_appointments WHERE tenant_id = ?').get(tenantId)?.cnt) || 0;
+    const quotes = Number(db.prepare('SELECT COUNT(*) AS cnt FROM quote_sheets WHERE tenant_id = ?').get(tenantId)?.cnt) || 0;
+    const redeemedQuotes = Number(db.prepare("SELECT COUNT(*) AS cnt FROM quote_sheets WHERE tenant_id = ? AND coupon_redeemed_at IS NOT NULL").get(tenantId)?.cnt) || 0;
+    const orders = Number(db.prepare('SELECT COUNT(*) AS cnt FROM customer_orders WHERE tenant_id = ?').get(tenantId)?.cnt) || 0;
+    const orderGmvFen = Number(db.prepare('SELECT COALESCE(SUM(product_price_fen * quantity), 0) AS sum FROM customer_orders WHERE tenant_id = ?').get(tenantId)?.sum) || 0;
+    const quoteGmvFen = Number(db.prepare('SELECT COALESCE(SUM(total_price_fen), 0) AS sum FROM quote_sheets WHERE tenant_id = ?').get(tenantId)?.sum) || 0;
+    const tokenEcon = getTokenEconomicsSummary({ tenantId, days: 30 });
+
+    const tryonCostMicro = Number(db.prepare('SELECT COALESCE(SUM(cost_micro_cny), 0) AS sum FROM tryon_jobs WHERE tenant_id = ?').get(tenantId)?.sum) || 0;
+    const totalAiCostMicro = tryonCostMicro + tokenEcon.totals.upstreamCostMicro;
+    const totalAiCostYuan = Number((totalAiCostMicro / 10000).toFixed(4));
+    const cplYuan = leads > 0 ? Number((totalAiCostYuan / leads).toFixed(4)) : 0;
+
+    return ok(res, {
+      funnel: {
+        tryons,
+        leads,
+        quotes,
+        redeemedQuotes,
+        orders,
+        tryonToLeadRate: tryons > 0 ? Math.round((leads / tryons) * 1000) / 10 : 0,
+        leadToQuoteRate: leads > 0 ? Math.round((quotes / leads) * 1000) / 10 : 0,
+        quoteToOrderRate: quotes > 0 ? Math.round((orders / quotes) * 1000) / 10 : 0,
+      },
+      financials: {
+        totalAiCostMicro,
+        totalAiCostYuan,
+        savedByCacheYuan: tokenEcon.totals.savedCostYuan,
+        cacheHitRate: tokenEcon.totals.cacheHitRate,
+        zeroCostRate: tokenEcon.totals.zeroCostRate,
+        cplYuan,
+        quoteGmvYuan: Number((quoteGmvFen / 100).toFixed(2)),
+        orderGmvYuan: Number((orderGmvFen / 100).toFixed(2)),
+      },
+      ttft: tokenEcon.ttft,
+      budget: tokenEcon.budgets[0] || null,
+    });
+  }));
+
+  router.get('/quotes', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '50', 10) || 50));
+    const rows = db.prepare(`
+      SELECT * FROM quote_sheets
+      WHERE tenant_id = ?
+      ORDER BY created_at DESC
+      LIMIT ?
+    `).all(req.tenant.id, limit);
+
+    return ok(res, {
+      quotes: rows.map((r) => ({
+        id: r.id,
+        shareToken: r.share_token,
+        customerName: r.customer_name,
+        customerPhoneMasked: maskPhone(r.customer_phone),
+        productId: r.product_id,
+        productName: r.product_name,
+        fabricGrade: r.fabric_grade,
+        extraCm: Number(r.extra_cm) || 0,
+        chaiseSide: r.chaise_side,
+        totalPriceFen: Number(r.total_price_fen) || 0,
+        totalPriceYuan: Math.round((Number(r.total_price_fen) || 0) / 100),
+        viewCount: Number(r.view_count) || 0,
+        couponCode: r.coupon_code,
+        couponRedeemedAt: r.coupon_redeemed_at || null,
+        status: r.status,
+        createdAt: r.created_at,
+        expiresAt: r.expires_at,
+      })),
+    });
+  }));
+
+  router.post('/quotes/:id/redeem', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const quoteId = req.params.id;
+    const row = db.prepare('SELECT * FROM quote_sheets WHERE (id = ? OR coupon_code = ?) AND tenant_id = ? LIMIT 1')
+      .get(quoteId, String(req.body?.couponCode || quoteId).trim().toUpperCase(), req.tenant.id);
+    if (!row) return fail(res, 404, '未找到本门店对应的报价单或核销券码');
+    if (row.coupon_redeemed_at) {
+      return fail(res, 409, '该到店核销券已核销使用，请勿重复核销');
+    }
+    if (row.expires_at && row.expires_at < new Date().toISOString()) {
+      return fail(res, 400, '该报价单核销券已过有效期');
+    }
+    const now = new Date().toISOString();
+    const upd = db.prepare(`
+      UPDATE quote_sheets
+      SET coupon_redeemed_at = ?, status = 'converted'
+      WHERE id = ? AND tenant_id = ? AND coupon_redeemed_at IS NULL
+    `).run(now, row.id, req.tenant.id);
+    if (upd.changes !== 1) return fail(res, 409, '该到店核销券已核销使用，请勿重复核销');
+
+    writeAuditLog({
+      tenantId: req.tenant.id,
+      actorUserId: req.studioUser.id,
+      actorPhone: req.studioUser.phone,
+      actorRole: req.memberRole,
+      action: 'quote.coupon_redeem',
+      targetType: 'quote_sheet',
+      targetId: row.id,
+      diff: { couponCode: row.coupon_code, totalPriceFen: row.total_price_fen },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
+
+    return ok(res, { id: row.id, couponCode: row.coupon_code, status: 'converted', couponRedeemedAt: now });
+  }));
+
+  router.get('/audit-logs', requireStudioRoles(['owner', 'operator']), wrapAsync(async (req, res) => {
+    const result = queryAuditLogs({
+      tenantId: req.tenant.id,
+      action: String(req.query.action || '').trim(),
+      actorRole: String(req.query.actorRole || '').trim(),
+      limit: req.query.limit || 50,
+      offset: req.query.offset || 0,
+    });
+    return ok(res, result);
   }));
 
   return router;

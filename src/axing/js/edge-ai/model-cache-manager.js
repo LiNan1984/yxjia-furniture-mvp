@@ -76,6 +76,14 @@ function _modelIdFromUrl(urlString) {
   return null;
 }
 
+/** 语义化缓存命名映射（供运维看板与调试辨识，底层兼容 diffusers.js 存储库名） */
+const SEMANTIC_CACHE_NAMES = Object.freeze({
+  safetensors: 'yxjia-edge-weights-safetensors-v2',
+  gguf: 'yxjia-edge-weights-gguf-v2',
+  resources: 'yxjia-edge-configs-v2',
+  localArtifacts: 'yxjia-local-artifacts-v1',
+});
+
 /**
  * ModelCacheManager —— 估算存储 / 列缓存 / 申请持久化 / 删单个模型 / 清全部模型缓存。
  * 绝不动误删 yxjia-local-artifacts-v1 中的用户房间照与作品（AC-04.6 硬约束）。
@@ -90,7 +98,11 @@ export class ModelCacheManager {
   }
 
   static MODELS() {
-    return MODELS_TO_CACHE;
+    return [...COMMERCIAL_ONLY_MIRROR_MODELS];
+  }
+
+  static SEMANTIC_NAMES() {
+    return SEMANTIC_CACHE_NAMES;
   }
 
   _openDb(dbName, version = 1) {

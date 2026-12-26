@@ -23,6 +23,9 @@ const appState = {
   user: null,
   tenant: null,
   role: 'owner',
+  roleLabel: '店铺主理人',
+  permissions: {},
+  roi: null,
   subscription: null,
   dashboard: null,
   activeTab: 'leads',
@@ -258,13 +261,21 @@ function syncTenantChrome() {
   const firstChar = String(t.name || '家').slice(0, 1);
 
   if ($('#side-tenant-logo')) $('#side-tenant-logo').textContent = firstChar;
+  // 按 RBAC 权限收敛工作台入口（导购 hide 敏感管理动作；切回 owner 时恢复）
+  const perms = appState.permissions || {};
+  const canEditSettings = perms['settings.brand'] !== false && appState.role !== 'guide';
+  $$('[data-tab="settings"]').forEach((btn) => { btn.hidden = !canEditSettings; });
+  const voiceEl = $('#voice-admin-bar');
+  if (voiceEl) voiceEl.hidden = appState.role === 'guide';
+
+  const roleBadgeLabel = appState.roleLabel || appState.role;
   if ($('#side-tenant-name')) $('#side-tenant-name').textContent = t.name;
   if ($('#side-tenant-meta')) $('#side-tenant-meta').textContent = `${typeLabel}${t.industryBelt ? ` · ${t.industryBelt}` : ''}`;
   if ($('#side-preview-link')) $('#side-preview-link').href = previewHref;
-  if ($('#side-user-info')) $('#side-user-info').textContent = `${appState.user?.nickname || '老板'} · ${appState.user?.phone || ''}`;
+  if ($('#side-user-info')) $('#side-user-info').textContent = `${appState.user?.nickname || '老板'} · ${roleBadgeLabel}`;
 
   if ($('#top-tenant-name')) $('#top-tenant-name').textContent = t.name;
-  if ($('#top-tenant-type')) $('#top-tenant-type').textContent = typeLabel;
+  if ($('#top-tenant-type')) $('#top-tenant-type').textContent = `${typeLabel} · ${roleBadgeLabel}`;
   if ($('#top-tenant-slug')) $('#top-tenant-slug').textContent = `${previewHref}${t.industryBelt ? ` · ${t.industryBelt}` : ''}`;
   if ($('#top-preview-link')) $('#top-preview-link').href = previewHref;
 
@@ -359,6 +370,46 @@ function renderOverviewKpis() {
 
   el.querySelectorAll('[data-kpi-tab]').forEach((card) => {
     card.addEventListener('click', () => switchTab(card.dataset.kpiTab));
+  });
+
+  renderRoiStrip();
+}
+
+function renderRoiStrip() {
+  const strip = $('#studio-roi-strip');
+  if (!strip) return;
+  if (appState.role === 'guide' || !appState.roi) {
+    strip.hidden = true;
+    return;
+  }
+  const f = appState.roi.funnel || {};
+  const fin = appState.roi.financials || {};
+  strip.hidden = false;
+  strip.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12.5px;">
+        <strong>📈 商业转化漏斗</strong>
+        <span>试摆 <b>${f.tryons || 0}</b> → 线索 <b>${f.leads || 0}</b> → 报价 <b>${f.quotes || 0}</b> → 到店核销 <b>${f.redeemedQuotes || 0}</b> → 成交 <b>${f.orders || 0}</b></span>
+        <span style="color:#6c6963;">单线索 AI 成本 <b>¥${Number(fin.cplYuan || 0).toFixed(4)}</b> · 缓存已省 <b>¥${Number(fin.savedByCacheYuan || 0).toFixed(4)}</b></span>
+      </div>
+      <form id="studio-coupon-form" style="display:flex;gap:6px;align-items:center;">
+        <input id="studio-coupon-input" type="text" placeholder="核销券码如 YX-AB12CD" style="height:32px;padding:0 8px;border:1px solid #d5cfc5;border-radius:6px;font-size:12px;width:155px;" />
+        <button type="submit" class="btn btn--primary btn--sm" style="height:32px;">核销</button>
+      </form>
+    </div>
+  `;
+  const form = strip.querySelector('#studio-coupon-form');
+  form?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const code = (strip.querySelector('#studio-coupon-input')?.value || '').trim().toUpperCase();
+    if (!code) { showToast('请输入到店核销券码', 'error'); return; }
+    try {
+      await StudioApi.redeemQuoteCoupon(code, code);
+      showToast(`券码 ${code} 核销成功`, 'success');
+      await refreshDashboardMetrics();
+    } catch (err) {
+      showToast(err.message || '核销失败', 'error');
+    }
   });
 }
 
@@ -471,6 +522,11 @@ async function refreshDashboardMetrics() {
     appState.dashboard = dash;
     if (dash.subscription) appState.subscription = dash.subscription;
   }
+  if (appState.role !== 'guide') {
+    appState.roi = await StudioApi.getRoi().catch(() => null);
+  } else {
+    appState.roi = null;
+  }
   renderOverviewKpis();
 }
 
@@ -512,6 +568,15 @@ async function enterStudio() {
   appState.role = me.role;
   appState.subscription = me.subscription;
   appState.dashboard = me.stats || null;
+
+  const permInfo = await StudioApi.getPermissions().catch(() => null);
+  if (permInfo) {
+    appState.roleLabel = permInfo.roleLabel || appState.role;
+    appState.permissions = permInfo.permissions || {};
+  } else {
+    appState.roleLabel = appState.role;
+    appState.permissions = {};
+  }
 
   $('#boot-screen').hidden = true;
   $('#auth-shell').hidden = true;

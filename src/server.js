@@ -17,7 +17,7 @@ import {
 } from './chat-guide-agent.js';
 import { pushOrderToWechat } from './serverchan.js';
 import { traceMiddleware } from './platform/services/trace.js';
-import { accessLogMiddleware, logError } from './platform/services/logger.js';
+import { accessLogMiddleware, logError, logWarn, maskPhone } from './platform/services/logger.js';
 import { getDb } from './platform/db/sqlite.js';
 import { emitRadarEvent } from './platform/services/notify.js';
 // 仅「平台库不可用（纯主站无 platform sqlite）」时落到 serverchan 简版推送兜底，避免双写。
@@ -2682,7 +2682,7 @@ app.post('/api/appointments', (req, res) => {
     };
     container.appointments.unshift(appointment);
     saveAppointmentsContainer(container);
-    console.log(`[axing] appointment ${appointment.id} ${name} ${phone} ${date} ${slot} products=${productIds.join(',') || '-'}`);
+    console.log(`[axing] appointment ${appointment.id} ${name} ${maskPhone(phone)} ${date} ${slot} products=${productIds.join(',') || '-'}`);
     // 异步推送店主微信（fire-and-forget，无 sendKey 静默跳过，绝不阻塞响应）
     pushAppointmentToWechat(appointment, {
       sendKey: SERVERCHAN_SENDKEY,
@@ -4581,9 +4581,11 @@ app.use('/admin/api', requireAdmin);
 // JSON parse error handler
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.parse.failed') {
+    logWarn('http.parse_error', { requestId: req.requestId || '', method: req.method, path: String(req.originalUrl || req.url || '').split('?')[0], status: 400 });
     return fail(res, 400, '请求体不是合法 JSON');
   }
   if (err && err.type === 'entity.too.large') {
+    logWarn('http.payload_too_large', { requestId: req.requestId || '', method: req.method, path: String(req.originalUrl || req.url || '').split('?')[0], status: 413 });
     return fail(res, 413, '请求内容过大，请精简后再试');
   }
   return next(err);

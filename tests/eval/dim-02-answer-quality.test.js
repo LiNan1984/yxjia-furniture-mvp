@@ -426,7 +426,8 @@ test('D02-16 同步 /chat 与流式 /chat/stream 都经过安全后置过滤', a
   expect(stream.status).toBe(200);
   expect(stream.done.reply).not.toMatch(/[~～]|宝子|亲/);
   expect(stream.deltas.join('')).toBe(stream.done.reply);
-  expect(stream.done.metrics.provider).toBe('tenant_guide_engine');
+  // 同步 /chat 后二次流式同句会命中已清洗的 L0 语义缓存（semantic_cache），均经过后置清洗
+  expect(['tenant_guide_engine', 'semantic_cache']).toContain(stream.done.metrics.provider);
 
   const secretMsg = '慕野·2026秋季米兰展私密款弧形岛屿沙发多少钱';
   const headers = { 'x-showroom-passcode': '8899' };

@@ -297,6 +297,35 @@ export async function mount(root, ctx) {
     ]));
   }
 
+  // 上次挑选一键续接卡（长期体验连续性）
+  if (ctx.state && ctx.state.productName) {
+    const resumeBtn = el('button', {
+      type: 'button',
+      id: 'ax-resume-last-btn',
+      class: 'btn btn--ghost',
+      style: 'min-height:44px;margin-top:6px;',
+      text: `继续看「${ctx.state.productName}」`,
+      onclick: () => {
+        if (ctx.state.productId) {
+          ctx.setState({ inspectProductId: ctx.state.productId });
+          ctx.go('view-products');
+        } else {
+          ctx.go('view-tryon');
+        }
+      },
+    });
+    stack.appendChild(el('div', {
+      id: 'ax-resume-card',
+      class: 'card',
+      style: 'margin-top:10px;',
+    }, [
+      el('div.card__body', {}, [
+        el('div.tiny.muted', { text: '上次挑选记录' }),
+        resumeBtn,
+      ]),
+    ]));
+  }
+
   // ---------- 上传客厅照卡（第一 CTA）----------
   const openUpload = () => {
     if (typeof ctx.openUpload === 'function') ctx.openUpload();

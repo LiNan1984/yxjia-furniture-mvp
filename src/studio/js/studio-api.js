@@ -1115,4 +1115,33 @@ export const StudioApi = {
     const res = await apiRequest(`/api/studio/voice-admin/history?limit=${encodeURIComponent(limit)}`);
     return res.data || res;
   },
+
+  // --- v2.2 权限矩阵 / 商业 ROI 漏斗 / 报价单核销 / 审计日志 ---
+  async getPermissions() {
+    const res = await apiRequest('/api/studio/permissions');
+    return res.data || res;
+  },
+
+  async getRoi() {
+    const res = await apiRequest('/api/studio/roi');
+    return res.data || res;
+  },
+
+  async getQuotes(limit = 30) {
+    const res = await apiRequest(`/api/studio/quotes?limit=${encodeURIComponent(limit)}`);
+    return res.data || res;
+  },
+
+  async redeemQuoteCoupon(idOrCode, couponCode = '') {
+    const res = await apiRequest(`/api/studio/quotes/${encodeURIComponent(idOrCode)}/redeem`, {
+      method: 'POST',
+      body: { couponCode: couponCode || idOrCode },
+    });
+    return res.data || res;
+  },
+
+  async getAuditLogs(limit = 30) {
+    const res = await apiRequest(`/api/studio/audit-logs?limit=${encodeURIComponent(limit)}`);
+    return res.data || res;
+  },
 };

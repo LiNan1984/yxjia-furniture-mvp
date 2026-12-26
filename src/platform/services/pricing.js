@@ -283,22 +283,25 @@ export function calculateCustomFurniturePrice({
 
   const rawExtraCm = Number(extraCm) || 0;
   const clampedExtraCm = Math.max(-60, Math.min(120, Number.isFinite(rawExtraCm) ? rawExtraCm : 0));
-  const steps10cm = Math.round(clampedExtraCm / 10);
+  const steps10cm = Math.round(clampedExtraCm / 10) || 0;
   const per10cmFen = Number(fabric?.extraPer10cmFen) || 30000;
   const rawLengthDeltaFen = steps10cm * per10cmFen;
-  // 减尺最多折让不超过基准价的 35%，防止异常负价
-  const minLengthDeltaFen = -Math.round(baseFen * 0.35);
-  const lengthAdjustmentFen = Math.max(minLengthDeltaFen, rawLengthDeltaFen);
+  // 减尺最多折让不超过基准价的 35%，防止异常负价（并消除 baseFen=0 时的 -0）
+  const minLengthDeltaFen = -Math.round(baseFen * 0.35) || 0;
+  const lengthAdjustmentFen = Math.max(minLengthDeltaFen, rawLengthDeltaFen) || 0;
 
   let modulesAdjustmentFen = 0;
   const moduleBreakdown = [];
   if (Array.isArray(modules)) {
     for (const item of modules) {
-      const key = typeof item === 'string' ? item : item?.type;
+      const rawKey = typeof item === 'string' ? item : item?.type;
+      const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+      // 仅认服务端白名单自有属性，阻断 constructor / toString / __proto__ 等原型链查找导致 NaN 污染总价
+      if (!key || !Object.prototype.hasOwnProperty.call(MODULE_PRICES_FEN, key)) continue;
       const qty = Math.min(20, Math.max(1, Math.round(Number(item?.qty) || 1)));
       // 严禁采信客户端传入的 unitPriceFen，仅认服务端 MODULE_PRICES_FEN
-      const unitFen = MODULE_PRICES_FEN[key] || 0;
-      if (!key || unitFen <= 0) continue;
+      const unitFen = MODULE_PRICES_FEN[key];
+      if (!Number.isFinite(unitFen) || unitFen <= 0) continue;
       const subFen = unitFen * qty;
       modulesAdjustmentFen += subFen;
       moduleBreakdown.push({

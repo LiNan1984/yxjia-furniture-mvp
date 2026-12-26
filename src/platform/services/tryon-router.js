@@ -17,6 +17,7 @@ import path from 'node:path';
 import { getDb, newId, withTransaction, safeJsonParse, ROOT_DIR } from '../db/sqlite.js';
 import { applyGb45438Compliance } from './watermark.js';
 import { emitRadarEvent } from './notify.js';
+import { buildSemanticCacheKey } from './semantic-cache.js';
 
 const jobEmitters = new Map();
 let cachedSharpPromise = null;
@@ -963,7 +964,7 @@ export async function enqueueTryonJob({
     roomSha = sha256(String(roomUrl || 'default-room'));
   }
 
-  const cacheKey = sha256([
+  const legacyCacheKey = sha256([
     tenantId,
     roomSha,
     resolvedProductImg,
@@ -972,23 +973,35 @@ export async function enqueueTryonJob({
     String(qualityTier || 'standard'),
   ].join('|'));
 
+  // 语义化试摆缓存键：yxjia:v2:tryon:<tenantSlug>:<productEntity>:<qualityTier_preset>:rm_<hash12>
+  const prodEntity = String(product?.legacy_code || productId || resolvedCategoryId || 'item').slice(0, 28);
+  const tierVariant = `${String(qualityTier || 'std').slice(0, 10)}_${String(presetId || 'def').slice(0, 12)}`;
+  const cacheKey = buildSemanticCacheKey({
+    domain: 'tryon',
+    tenantSlug: tenant.slug || tenantId,
+    entity: prodEntity,
+    variant: tierVariant,
+    discriminator: legacyCacheKey,
+  });
+
   // 0. 并发/重复提交去重：同一访客对同一 cache_key 已有进行中任务时复用，不重复建任务与扣额
   const inflight = db.prepare(`
     SELECT id, status, progress_pct, stage_text
     FROM tryon_jobs
     WHERE tenant_id = ?
-      AND cache_key = ?
+      AND cache_key IN (?, ?)
       AND status IN ('queued', 'running')
       AND COALESCE(user_id, '') = ?
       AND COALESCE(anon_id, '') = ?
     ORDER BY created_at DESC
     LIMIT 1
-  `).get(tenantId, cacheKey, userId || '', anonId || '');
+  `).get(tenantId, cacheKey, legacyCacheKey, userId || '', anonId || '');
   if (inflight) {
     return {
       jobId: inflight.id,
       status: inflight.status,
       cacheHit: false,
+      cacheKey,
       deduped: true,
       progressPct: inflight.progress_pct,
       stageText: inflight.stage_text,
@@ -996,20 +1009,20 @@ export async function enqueueTryonJob({
     };
   }
 
-  // 1. 内容寻址缓存命中：零成本秒回、不扣配额
+  // 1. 内容寻址缓存命中：零成本秒回、不扣配额（兼容读取历史旧哈希键）
   // 当生产环境配置了真实国内生图 Key 时，强制仅复用 real_ai 缓存，严防 preview_fallback 毒化生产缓存
   const requireRealAiCache = hasRealTryonProviderConfigured();
   const cached = db.prepare(`
     SELECT *
     FROM tryon_jobs
     WHERE tenant_id = ?
-      AND cache_key = ?
+      AND cache_key IN (?, ?)
       AND status = 'completed'
       AND result_image_url != ''
       ${requireRealAiCache ? "AND result_grade = 'real_ai'" : ''}
     ORDER BY created_at DESC
     LIMIT 1
-  `).get(tenantId, cacheKey);
+  `).get(tenantId, cacheKey, legacyCacheKey);
 
   if (cached) {
     const hitJobId = newId('tryon');
@@ -1062,6 +1075,7 @@ export async function enqueueTryonJob({
       jobId: hitJobId,
       status: 'completed',
       cacheHit: true,
+      cacheKey,
       progressPct: 100,
       stageText: '命中极速缓存，零等待呈现！',
       provider: cached.provider,

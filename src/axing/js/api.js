@@ -743,4 +743,23 @@ export const api = {
     }),
   submitIpTakedown: (payload) =>
     req(`${apiPrefix()}/compliance/ip-takedown`, json(payload)),
+
+  // 长期体验：跨设备客户偏好档案 + 可分享定制报价单与到店核销券
+  getProfile: () => req(`${apiPrefix()}/profile`),
+  updateProfile: (patch) => req(`${apiPrefix()}/profile`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch || {}),
+  }),
+  createQuote: (payload) =>
+    req(`${apiPrefix()}/quotes`, json({ ...(payload || {}), anonId: getAnonId() || undefined })),
+  getQuote: (shareToken) =>
+    req(`${apiPrefix()}/quotes/${encodeURIComponent(shareToken)}`),
+  listQuotes: (phone = '') => {
+    const qs = new URLSearchParams();
+    if (phone) qs.set('phone', phone);
+    const anonId = getAnonId();
+    if (anonId) qs.set('anonId', anonId);
+    return req(`${apiPrefix()}/quotes${qs.toString() ? `?${qs.toString()}` : ''}`);
+  },
 };

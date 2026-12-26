@@ -182,6 +182,22 @@
           <span>版权避风港与合规</span>
           <span id="nav-takedown-badge" class="nav-badge" hidden>0</span>
         </button>
+        <button type="button" class="nav-item" data-view="tokens">
+          <svg class="ico"><use href="#ico-bolt"/></svg>
+          <span>Token 经济与预算</span>
+        </button>
+        <button type="button" class="nav-item" data-view="traces">
+          <svg class="ico"><use href="#ico-eye"/></svg>
+          <span>Trace 链路瀑布</span>
+        </button>
+        <button type="button" class="nav-item" data-view="logs">
+          <svg class="ico"><use href="#ico-search"/></svg>
+          <span>结构化日志检索</span>
+        </button>
+        <button type="button" class="nav-item" data-view="caches">
+          <svg class="ico"><use href="#ico-dashboard"/></svg>
+          <span>语义缓存与审计</span>
+        </button>
       </nav>
 
       <div class="sidebar-section">
@@ -462,6 +478,139 @@
                     <td colspan="6" class="table-empty">正在加载版权与外观专利避风港工单…</td>
                   </tr>
                 </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Token 经济性与租户预算大盘 -->
+        <section id="sec-tokens" class="ops-section" aria-label="Token 经济性与租户预算大盘" hidden>
+          <div class="panel">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">Token 经济性与租户预算大盘</h2>
+                <p class="section-sub">监控四级路由（L0 缓存 / L1 规则 / L2 快模型 / L3 推理）Token 消耗、TTFT P50/P95/P99 分位、缓存节省金额与单线索 AI 成本（CPL）</p>
+              </div>
+              <button id="ops-tokens-refresh" type="button" class="btn btn--outline btn--sm">刷新 Token 看板</button>
+            </div>
+            <div id="ops-token-kpis" class="kpi-grid" style="margin-bottom:16px;"></div>
+            <div class="table-wrap" style="margin-bottom:16px;">
+              <table class="ops-table ops-table--compact">
+                <thead>
+                  <tr><th>路由层级</th><th>对话轮数</th><th>Token 数</th><th class="col-num">真实成本</th><th class="col-num">对比基线节省</th><th class="col-num">平均 TTFT</th></tr>
+                </thead>
+                <tbody id="ops-tier-tbody"><tr><td colspan="6" class="table-empty">点击左侧「Token 经济与预算」加载实时数据…</td></tr></tbody>
+              </table>
+            </div>
+            <div class="table-wrap">
+              <table class="ops-table ops-table--compact">
+                <thead>
+                  <tr><th>租户</th><th>月度 Token 用量 / 上限</th><th>月度成本 / 上限</th><th>告警阈值</th><th>状态</th><th class="col-actions">预算操作</th></tr>
+                </thead>
+                <tbody id="ops-budget-tbody"><tr><td colspan="6" class="table-empty">暂无租户预算记录</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Trace 全链路瀑布图排查台 -->
+        <section id="sec-traces" class="ops-section" aria-label="Trace 全链路瀑布图排查台" hidden>
+          <div class="panel">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">Trace 全链路瀑布图排查台</h2>
+                <p class="section-sub">通过统一 <code>X-Request-Id</code> 串联对话准备、语义缓存命中、目录检索、模型流式首字与安全清洗各阶段耗时</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <label style="font-size:12.5px;display:flex;gap:4px;align-items:center;"><input id="ops-trace-slow-only" type="checkbox" /> 仅看慢链路(&ge;200ms)</label>
+                <button id="ops-traces-refresh" type="button" class="btn btn--outline btn--sm">刷新链路</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="margin-bottom:16px;">
+              <table class="ops-table ops-table--compact">
+                <thead>
+                  <tr><th>Trace ID</th><th>Span 数</th><th class="col-num">最长阶段</th><th class="col-num">累计耗时</th><th>缓存/错误</th><th>时间</th></tr>
+                </thead>
+                <tbody id="ops-traces-tbody"><tr><td colspan="6" class="table-empty">点击左侧「Trace 链路瀑布」加载近期请求…</td></tr></tbody>
+              </table>
+            </div>
+            <div id="ops-trace-waterfall" class="trace-wf-box" hidden></div>
+          </div>
+        </section>
+
+        <!-- 结构化脱敏日志检索 -->
+        <section id="sec-logs" class="ops-section" aria-label="结构化脱敏日志检索" hidden>
+          <div class="panel">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">结构化脱敏日志检索</h2>
+                <p class="section-sub">实时检索内存环形缓冲中的脱敏 JSON 日志（手机号、密码、口令、Token 与 Cookie 已全自动脱敏）</p>
+              </div>
+              <span id="ops-logs-meta" class="ledger-summary">缓冲区 0 条</span>
+            </div>
+            <form id="ops-logs-filter-form" class="toolbar" style="gap:8px;flex-wrap:wrap;">
+              <select id="ops-logs-level" class="select-ctrl">
+                <option value="">全部级别</option>
+                <option value="info">INFO+</option>
+                <option value="warn">WARN+</option>
+                <option value="error">ERROR</option>
+              </select>
+              <input id="ops-logs-trace" type="text" class="select-ctrl" placeholder="按 Trace ID 精确过滤…" style="min-width:200px;" />
+              <input id="ops-logs-q" type="text" class="select-ctrl" placeholder="关键词检索（路径/事件/租户）…" style="flex:1;min-width:180px;" />
+              <button type="submit" class="btn btn--primary btn--sm">检索日志</button>
+            </form>
+            <div id="ops-logs-list" class="ops-log-console">点击检索查看近期脱敏日志…</div>
+          </div>
+        </section>
+
+        <!-- 语义化缓存治理与 RBAC 审计台 -->
+        <section id="sec-caches" class="ops-section" aria-label="语义化缓存治理与 RBAC 审计日志" hidden>
+          <div class="panel" style="margin-bottom:16px;">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">语义化缓存治理（<code>yxjia:v2:&lt;domain&gt;:&lt;tenant&gt;:&lt;entity&gt;:&lt;variant&gt;:&lt;hash12&gt;</code>）</h2>
+                <p class="section-sub">彻底告别无意义盲哈希键，所有缓存按租户 + 价格权限 + 口令状态语义命名，支持一键精准失效</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span id="ops-cache-summary" class="ledger-summary">0 条 · 命中 0 次 · 省 ¥0.0000</span>
+                <button id="ops-cache-purge-all" type="button" class="btn btn--danger-soft btn--sm">清理筛选缓存</button>
+              </div>
+            </div>
+            <div class="toolbar" style="gap:8px;flex-wrap:wrap;">
+              <select id="ops-cache-domain" class="select-ctrl">
+                <option value="">全部缓存域</option>
+                <option value="chat_faq">chat_faq（导购问答）</option>
+                <option value="catalog">catalog（商品检索）</option>
+                <option value="prompt_prefix">prompt_prefix（系统前缀）</option>
+                <option value="tryon">tryon（试摆结果）</option>
+              </select>
+              <input id="ops-cache-tenant" type="text" class="select-ctrl" placeholder="按租户 slug 过滤（如 yinxing）" />
+              <button id="ops-cache-refresh" type="button" class="btn btn--outline btn--sm">刷新缓存视图</button>
+            </div>
+            <div class="table-wrap">
+              <table class="ops-table ops-table--compact">
+                <thead>
+                  <tr><th>语义化缓存键</th><th>域</th><th>租户</th><th class="col-num">命中</th><th class="col-num">已省</th><th>过期时间</th><th class="col-actions">清理</th></tr>
+                </thead>
+                <tbody id="ops-caches-tbody"><tr><td colspan="7" class="table-empty">点击左侧「语义缓存与审计」加载…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel__head">
+              <div>
+                <h2 class="section-title">不可变 RBAC 权限审计日志（audit_logs）</h2>
+                <p class="section-sub">记录所有租户挂起、套餐变更、预算调整、缓存清理、员工交接、商品删改与避风港处置留痕</p>
+              </div>
+              <button id="ops-audit-refresh" type="button" class="btn btn--outline btn--sm">刷新审计日志</button>
+            </div>
+            <div class="table-wrap">
+              <table class="ops-table ops-table--compact">
+                <thead>
+                  <tr><th>时间</th><th>操作人 / 角色</th><th>动作</th><th>目标对象</th><th>Trace ID</th></tr>
+                </thead>
+                <tbody id="ops-audit-tbody"><tr><td colspan="5" class="table-empty">暂无审计记录</td></tr></tbody>
               </table>
             </div>
           </div>

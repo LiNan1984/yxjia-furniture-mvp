@@ -5,7 +5,7 @@ export async function assertPortFree(port, timeoutMs = 800) {
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: controller.signal });
+    const res = await fetch(`http://127.0.0.1:${port}/api/products`, { signal: controller.signal });
     if (res.ok) {
       throw new Error(`端口 ${port} 已被占用，拒绝静默假绿！`);
     }

@@ -359,6 +359,8 @@ export function resolveSession(req, { tenantId: explicitTenantId = null, expecte
     nickname: row.nickname,
     avatarUrl: row.avatar_url,
     isPlatformAdmin: Boolean(row.is_platform_admin),
+    isPlatformAdminLevel: Number(row.is_platform_admin) || 0,
+    opsRole: Number(row.is_platform_admin) === 2 ? 'ops_auditor' : (Number(row.is_platform_admin) >= 1 ? 'ops_admin' : null),
     scope: row.scope,
     tenantId: activeTenantId,
     role: row.is_platform_admin ? 'platform_admin' : (membership ? membership.role : (row.scope === 'customer' ? 'customer' : null)),

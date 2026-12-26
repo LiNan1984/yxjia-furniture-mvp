@@ -721,7 +721,129 @@ function runSchemaMigrations(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_tryon_phone_lookup
       ON tryon_phone_index(tenant_id, phone, created_at DESC);
+
+    -- v2.2 商业价值 / 权限审计 / Trace / 语义缓存 / Token 经济性 / 长期记忆 增量表（零修改既有表）
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT,
+      actor_user_id TEXT NOT NULL DEFAULT '',
+      actor_phone_masked TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL DEFAULT '',
+      target_id TEXT NOT NULL DEFAULT '',
+      diff_json TEXT NOT NULL DEFAULT '{}',
+      trace_id TEXT NOT NULL DEFAULT '',
+      ip TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant_created ON audit_logs(tenant_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_action_created ON audit_logs(action, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS trace_spans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      trace_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL DEFAULT '',
+      span_name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'ok',
+      duration_ms REAL NOT NULL DEFAULT 0,
+      meta_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_trace_spans_trace_id ON trace_spans(trace_id, id ASC);
+    CREATE INDEX IF NOT EXISTS idx_trace_spans_tenant_created ON trace_spans(tenant_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS response_cache_entries (
+      cache_key TEXT PRIMARY KEY,
+      domain TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      tenant_slug TEXT NOT NULL,
+      entity_tag TEXT NOT NULL DEFAULT '',
+      variant_tag TEXT NOT NULL DEFAULT '',
+      value_json TEXT NOT NULL,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      saved_cost_micro INTEGER NOT NULL DEFAULT 0,
+      ttl_sec INTEGER NOT NULL DEFAULT 1800,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      last_hit_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_response_cache_tenant_domain ON response_cache_entries(tenant_slug, domain, expires_at);
+
+    CREATE TABLE IF NOT EXISTS customer_profiles (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      preferred_style TEXT NOT NULL DEFAULT '',
+      budget_min_yuan INTEGER NOT NULL DEFAULT 0,
+      budget_max_yuan INTEGER NOT NULL DEFAULT 0,
+      room_type TEXT NOT NULL DEFAULT '',
+      room_size_cm TEXT NOT NULL DEFAULT '',
+      elderly_mode INTEGER NOT NULL DEFAULT 0,
+      last_product_id TEXT NOT NULL DEFAULT '',
+      last_product_name TEXT NOT NULL DEFAULT '',
+      last_scene_id TEXT NOT NULL DEFAULT '',
+      compare_ids_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS quote_sheets (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      share_token TEXT NOT NULL UNIQUE,
+      creator_user_id TEXT,
+      anon_id TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      product_id TEXT NOT NULL,
+      product_name TEXT NOT NULL,
+      fabric_grade TEXT NOT NULL DEFAULT 'A',
+      extra_cm INTEGER NOT NULL DEFAULT 0,
+      chaise_side TEXT NOT NULL DEFAULT 'none',
+      modules_json TEXT NOT NULL DEFAULT '[]',
+      calc_result_json TEXT NOT NULL DEFAULT '{}',
+      total_price_fen INTEGER NOT NULL DEFAULT 0,
+      view_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'converted', 'expired')),
+      coupon_code TEXT NOT NULL DEFAULT '',
+      coupon_redeemed_at TEXT,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_quote_sheets_tenant_created ON quote_sheets(tenant_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_quote_sheets_coupon ON quote_sheets(tenant_id, coupon_code);
+
+    CREATE TABLE IF NOT EXISTS tenant_token_budgets (
+      tenant_id TEXT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+      monthly_token_limit INTEGER NOT NULL DEFAULT 500000,
+      monthly_cost_limit_micro INTEGER NOT NULL DEFAULT 5000000,
+      alert_pct INTEGER NOT NULL DEFAULT 80,
+      downgrade_on_exceed INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS llm_usage_details (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      trace_id TEXT NOT NULL DEFAULT '',
+      route_tier TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT '',
+      model_id TEXT NOT NULL DEFAULT '',
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_tokens INTEGER NOT NULL DEFAULT 0,
+      upstream_cost_micro INTEGER NOT NULL DEFAULT 0,
+      saved_cost_micro INTEGER NOT NULL DEFAULT 0,
+      ttft_ms REAL,
+      total_ms REAL,
+      cache_key TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_tenant_created ON llm_usage_details(tenant_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_trace_id ON llm_usage_details(trace_id);
   `);
+  ensureColumn(db, 'response_cache_entries', 'unit_save_micro', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 function resolveDbPath(customPath) {

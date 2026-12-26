@@ -60,6 +60,19 @@ import { buildWatermarkOverlayConfig } from '../services/watermark.js';
 import { deleteCustomerRooms } from '../services/retention-cleanup.js';
 import { handleGetEdgeConfig, handlePutEdgeConfig } from '../services/edge-config.js';
 import { logInfo, logWarn } from '../services/logger.js';
+import { startSpan } from '../services/trace.js';
+import {
+  buildSemanticCacheKey,
+  getSemanticCache,
+  setSemanticCache,
+} from '../services/semantic-cache.js';
+import { resolveConsumerTier } from '../services/rbac.js';
+import {
+  estimateTokens,
+  recordTurnEconomics,
+  getTenantBudget,
+} from '../services/token-economics.js';
+import { routeChatTurn } from '../services/model-router.js';
 import {
   handleCreateInferenceTask,
   handlePostInferenceTaskEvent,
@@ -699,11 +712,11 @@ function applySafetyPostFilter(text, { tenant, avatar, privacyConfig = {} } = {}
       keepIfNegated('无法承诺绝对一致，建议先领实物色卡并按国标检测及现场实测复尺为准')
     )
     .replace(
-      new RegExp(`(${NEG}\\*{0,2})?\\*{0,2}(?:绝对零甲醛|保证零甲醛)`, 'g'),
+      new RegExp(`(${NEG}\\*{0,2})?\\*{0,2}(?:绝对零甲醛|保证零甲醛|零苯零甲醛|零甲醛)`, 'g'),
       keepIfNegated('按国标环保标准提供检测报告')
     )
     .replace(
-      new RegExp(`(${NEG}\\*{0,2})?\\*{0,2}(?:100%\\s*(?:零色差|无色差)|保证零色差|放心绝对没色差)`, 'g'),
+      new RegExp(`(${NEG}\\*{0,2})?\\*{0,2}(?:100%\\s*(?:零色差|无色差)|保证零色差|放心绝对没色差|零色差)`, 'g'),
       keepIfNegated('以自然光下实物色卡比对为准')
     )
     .replace(/(?<![不无别])(?:绝对进得去|绝对进得了电梯)/g, '需结合实测电梯门宽与转角复尺确认');
@@ -1721,6 +1734,18 @@ export function createTenantPublicRouter(options = {}) {
     // 强制校验 HMAC-SHA256 签名的留资解锁 Cookie，防止客户端直接伪造 pf_lead_unlocked=1
     const cookieLeadUnlocked = verifyLeadUnlockedCookie(cookies[`pf_lead_unlocked_${tenant.slug}`], tenant);
     const leadUnlocked = Boolean(customerSession || cookieLeadUnlocked);
+    // 权益分层区分「仅登录会员 L1_MEMBER」与「已留资解锁 L2_LEAD_UNLOCKED」（保持 req.leadUnlocked 兼容定价）
+    let hasSubmittedLead = false;
+    if (customerSession?.userId) {
+      const leadHit = db.prepare(`
+        SELECT 1 FROM leads_appointments
+        WHERE tenant_id = ? AND (customer_user_id = ? OR (customer_phone != '' AND customer_phone = ?))
+        LIMIT 1
+      `).get(tenant.id, customerSession.userId, customerSession.phone || '');
+      hasSubmittedLead = Boolean(leadHit);
+    } else if (cookieLeadUnlocked) {
+      hasSubmittedLead = true;
+    }
 
     req.tenant = tenant;
     req.tenantParsed = {
@@ -1733,6 +1758,7 @@ export function createTenantPublicRouter(options = {}) {
     req.customerSession = customerSession;
     req.passcodeUnlocked = passcodeUnlocked;
     req.leadUnlocked = leadUnlocked;
+    req.hasSubmittedLead = hasSubmittedLead;
     return next();
   }));
 
@@ -1796,6 +1822,11 @@ export function createTenantPublicRouter(options = {}) {
       showMallLink: false,
       passcodeUnlocked: req.passcodeUnlocked,
       leadUnlocked: req.leadUnlocked,
+      consumerTier: resolveConsumerTier({
+        customerSession: req.customerSession,
+        leadUnlocked: req.hasSubmittedLead,
+        passcodeUnlocked: req.passcodeUnlocked,
+      }),
       user: req.customerSession
         ? {
             id: req.customerSession.userId,
@@ -1890,7 +1921,32 @@ export function createTenantPublicRouter(options = {}) {
     const limit = Math.min(Math.max(1, parseInt(req.query.limit || '24', 10) || 24), 60);
     const offset = Math.max(0, parseInt(req.query.offset || '0', 10) || 0);
 
-    const searchRes = searchCatalogPaged(tenant.id, {
+    const catalogCacheKey = buildSemanticCacheKey({
+      domain: 'catalog',
+      tenantSlug: tenant.slug,
+      entity: category || 'all',
+      variant: `${req.leadUnlocked ? 'l1u' : 'l0p'}_${req.passcodeUnlocked ? 'vip' : 'pub'}_o${offset}_l${limit}`,
+      discriminator: `${q}|${minPrice ?? ''}|${maxPrice ?? ''}|${maxLengthCm ?? ''}`,
+    });
+    const endCatCache = startSpan(req, 'catalog.cache_lookup', { domain: 'catalog' });
+    const cachedCatalog = getSemanticCache(catalogCacheKey, { tenantId: tenant.id });
+    endCatCache({ status: cachedCatalog.hit ? 'hit' : 'miss' });
+    if (cachedCatalog.hit && cachedCatalog.value) {
+      const hitPayload = { ...cachedCatalog.value };
+      if (privacyConfig.watermarkEnabled && req.customerSession?.phone) {
+        hitPayload.watermark = buildWatermarkOverlayConfig({
+          tenantName: tenant.name,
+          viewerPhone: req.customerSession.phone,
+          enabled: true,
+        });
+      }
+      return ok(res, { ...hitPayload, cacheHit: true, cacheKey: catalogCacheKey });
+    }
+
+    const endCatSearch = startSpan(req, 'catalog.search', { category: category || 'all' });
+    let searchRes;
+    try {
+      searchRes = searchCatalogPaged(tenant.id, {
       category,
       query: q,
       minPriceYuan: Number.isFinite(minPrice) ? minPrice : null,
@@ -1902,6 +1958,10 @@ export function createTenantPublicRouter(options = {}) {
       limit,
       offset,
     });
+    } catch (err) {
+      endCatSearch({ status: 'error', meta: { error: err?.message || 'search_failed' } });
+      throw err;
+    }
 
     const enrichedItems = attachPublicSkusToProducts(db, tenant.id, searchRes.items, {
       isLeadUnlocked: req.leadUnlocked,
@@ -1958,8 +2018,9 @@ export function createTenantPublicRouter(options = {}) {
 
     const hasMore = offset + enrichedItems.length < searchRes.total;
     const nextOffset = hasMore ? offset + enrichedItems.length : null;
+    endCatSearch({ status: 'ok', meta: { total: searchRes.total, returned: enrichedItems.length } });
 
-    return ok(res, {
+    const payload = {
       products: enrichedItems,
       total: searchRes.total,
       limit,
@@ -1971,7 +2032,19 @@ export function createTenantPublicRouter(options = {}) {
       passcodeUnlocked: req.passcodeUnlocked,
       hasLockedShowroom,
       emptyReason: searchRes.emptyReason || null,
-    });
+    };
+
+    if (!req.customerSession) {
+      setSemanticCache({
+        key: catalogCacheKey,
+        tenantId: tenant.id,
+        value: payload,
+        ttlSec: 600,
+        estimatedSaveMicro: 2,
+      });
+    }
+
+    return ok(res, { ...payload, cacheHit: false, cacheKey: catalogCacheKey });
   }));
 
   // 单品详情（租户严格隔离 + 拦截 vip_dealer + 强制 DTO 剥离）
@@ -2357,28 +2430,69 @@ export function createTenantPublicRouter(options = {}) {
   }
 
   async function handleChatSync(req, res) {
+    const startedAt = performance.now();
+    const traceId = req.requestId || req.traceId || '';
+    const endPrep = startSpan(req, 'chat.prepare');
     const ctx = await prepareChatContext(req);
+    endPrep({ status: ctx.safetyGuard?.blocked ? 'blocked' : 'ok', meta: { matched: ctx.matchedProducts.length } });
+
+    const budgetStatus = getTenantBudget(ctx.tenant.id);
+    const chatAgent = await getChatGuideAgent();
+    const realLlmAvailable = Boolean(
+      process.env.CHAT_GUIDE_FAKE_MODEL !== '1'
+      && chatAgent
+      && typeof chatAgent.streamShoppingGuideChat === 'function'
+      && typeof chatAgent.configureOpenAIFromEnv === 'function'
+      && chatAgent.configureOpenAIFromEnv()
+    );
+    const route = routeChatTurn({
+      message: ctx.message,
+      history: ctx.history,
+      tenant: ctx.tenant,
+      avatar: ctx.avatar,
+      safetyGuard: ctx.safetyGuard,
+      pricingPolicy: ctx.pricingPolicy,
+      isLeadUnlocked: req.leadUnlocked,
+      passcodeUnlocked: req.passcodeUnlocked,
+      matchedProducts: ctx.matchedProducts,
+      budgetStatus,
+      realLlmAvailable,
+    });
+
     let reply = '';
     let usedFallback = false;
     let provider = 'tenant_guide_engine';
-    let modelId = 'tenant-guide-engine-v2';
+    let modelId = route.modelId || 'tenant-guide-engine-v2';
+    let routeTier = route.tier;
+    let cacheHit = false;
+    let cacheKey = route.cacheKey || '';
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let cachedTokens = 0;
 
     if (ctx.safetyGuard?.blocked) {
       reply = ctx.safetyGuard.reply;
       provider = 'safety_guardrail';
       modelId = ctx.safetyGuard.reason || 'safety_guardrail';
     } else {
-      const chatAgent = await getChatGuideAgent();
-      // 仅当存在真实外网 LLM Key 且未启用 CHAT_GUIDE_FAKE_MODEL 时调用外部模型；
-      // CHAT_GUIDE_FAKE_MODEL=1 或离线环境直接走本租户高质量智能意图与护栏引擎！
-      const canTryRealLlm = Boolean(
-        process.env.CHAT_GUIDE_FAKE_MODEL !== '1'
-        && chatAgent
-        && typeof chatAgent.streamShoppingGuideChat === 'function'
-        && typeof chatAgent.configureOpenAIFromEnv === 'function'
-        && chatAgent.configureOpenAIFromEnv()
-      );
-      if (canTryRealLlm) {
+      // L0 语义化缓存直出（按租户 + 价格权限 + 口令状态隔离）
+      if (route.cacheEligible && cacheKey) {
+        const endCache = startSpan(req, 'cache.lookup', { domain: 'chat_faq' });
+        const hit = getSemanticCache(cacheKey, { tenantId: ctx.tenant.id });
+        endCache({ status: hit.hit ? 'hit' : 'miss' });
+        if (hit.hit && hit.value?.reply) {
+          cacheHit = true;
+          routeTier = 'L0_CACHE';
+          provider = 'semantic_cache';
+          modelId = 'semantic-cache';
+          reply = hit.value.reply;
+          usedFallback = Boolean(hit.value.fallback);
+          cachedTokens = estimateTokens(ctx.message);
+        }
+      }
+
+      if (!reply && realLlmAvailable && (route.tier === 'L2_FAST' || route.tier === 'L3_REASONING')) {
+        const endLlm = startSpan(req, 'llm.complete', { tier: route.tier, modelId: route.modelId });
         try {
           let assembled = '';
           for await (const ev of chatAgent.streamShoppingGuideChat({
@@ -2392,14 +2506,19 @@ export function createTenantPublicRouter(options = {}) {
           if (!reply && assembled.trim()) reply = assembled.trim();
           if (reply) {
             provider = 'llm_agent';
-            modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : 'llm';
+            modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : route.modelId;
+            promptTokens = estimateTokens(ctx.message) + 220;
+            completionTokens = estimateTokens(reply);
           }
+          endLlm({ status: reply ? 'ok' : 'fallback' });
         } catch (err) {
-          console.warn(`[platform.chat] LLM fallback triggered for tenant=${ctx.tenant.slug}: ${err.message}`);
+          endLlm({ status: 'error', meta: { error: err.message } });
+          logWarn('platform.chat.llm_fallback', { requestId: traceId, tenant: ctx.tenant.slug, error: err.message });
         }
       }
 
       if (!reply) {
+        const endRule = startSpan(req, 'rule.engine', { reason: route.reason });
         usedFallback = true;
         reply = buildTenantIntelligentReply({
           message: ctx.message,
@@ -2413,20 +2532,48 @@ export function createTenantPublicRouter(options = {}) {
           contextProductName: ctx.contextProductName,
           catalogSummary: ctx.catalogSummary,
         });
+        endRule({ status: 'ok' });
       }
     }
 
     // 所有输出路径强制经过安全 + 高定去萌后置过滤器
+    const endPost = startSpan(req, 'safety.post_filter');
     reply = applySafetyPostFilter(reply, {
       tenant: ctx.tenant,
       avatar: ctx.avatar,
       privacyConfig: ctx.privacyConfig,
     });
+    endPost({ status: 'ok' });
+
+    if (!cacheHit && !ctx.safetyGuard?.blocked && route.cacheEligible && cacheKey && reply) {
+      setSemanticCache({
+        key: cacheKey,
+        tenantId: ctx.tenant.id,
+        value: { reply, fallback: usedFallback },
+        ttlSec: 1800,
+        estimatedSaveMicro: 15,
+      });
+    }
+
+    const totalMs = Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10);
+    const econ = recordTurnEconomics({
+      tenantId: ctx.tenant.id,
+      traceId,
+      routeTier,
+      provider,
+      modelId,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      ttftMs: totalMs,
+      totalMs,
+      cacheKey,
+    });
 
     recordChatUsage(ctx.db, ctx.tenant.id, {
       provider,
       modelId,
-      costMicro: provider === 'llm_agent' ? 20 : 0,
+      costMicro: econ?.upstreamCostMicro || 0,
     });
 
     return ok(res, {
@@ -2435,6 +2582,23 @@ export function createTenantPublicRouter(options = {}) {
       cards: ctx.cards,
       avatar: formatPublicAvatar(ctx.avatar),
       fallback: usedFallback,
+      routeTier,
+      cacheHit,
+      cacheKey: cacheKey || null,
+      budgetDowngraded: route.budgetDowngraded,
+      promptPrefixKey: route.promptPrefixKey,
+      metrics: {
+        totalMs,
+        provider,
+        modelId,
+        routeTier,
+        cacheHit,
+        promptTokens: econ?.promptTokens || 0,
+        completionTokens: econ?.completionTokens || 0,
+        cachedTokens: econ?.cachedTokens || 0,
+        upstreamCostMicro: econ?.upstreamCostMicro || 0,
+        savedCostMicro: econ?.savedCostMicro || 0,
+      },
     });
   }
 
@@ -2442,7 +2606,32 @@ export function createTenantPublicRouter(options = {}) {
     // 亚毫秒计时：Date.now() 精度 1ms，极快首包会被记成 0ms 无法观测 TTFT
     const streamStartedAt = performance.now();
     const traceId = req.requestId || req.traceId || '';
+    const endPrep = startSpan(req, 'chat.prepare');
     const ctx = await prepareChatContext(req);
+    endPrep({ status: ctx.safetyGuard?.blocked ? 'blocked' : 'ok', meta: { matched: ctx.matchedProducts.length } });
+
+    const budgetStatus = getTenantBudget(ctx.tenant.id);
+    const chatAgent = await getChatGuideAgent();
+    const realLlmAvailable = Boolean(
+      process.env.CHAT_GUIDE_FAKE_MODEL !== '1'
+      && chatAgent
+      && typeof chatAgent.streamShoppingGuideChat === 'function'
+      && typeof chatAgent.configureOpenAIFromEnv === 'function'
+      && chatAgent.configureOpenAIFromEnv()
+    );
+    const route = routeChatTurn({
+      message: ctx.message,
+      history: ctx.history,
+      tenant: ctx.tenant,
+      avatar: ctx.avatar,
+      safetyGuard: ctx.safetyGuard,
+      pricingPolicy: ctx.pricingPolicy,
+      isLeadUnlocked: req.leadUnlocked,
+      passcodeUnlocked: req.passcodeUnlocked,
+      matchedProducts: ctx.matchedProducts,
+      budgetStatus,
+      realLlmAvailable,
+    });
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -2461,10 +2650,40 @@ export function createTenantPublicRouter(options = {}) {
       if (!firstDeltaAt) firstDeltaAt = performance.now();
     };
 
+    // 先探测 L0 语义化缓存，确保 SSE 首帧 status.routeTier 与最终 done.metrics.routeTier 严格一致
+    let finalReply = '';
+    let streamedAnyDelta = false;
+    let usedFallback = false;
+    let provider = 'tenant_guide_engine';
+    let modelId = route.modelId || 'tenant-guide-engine-v2';
+    let routeTier = route.tier;
+    let cacheHit = false;
+    let cacheKey = route.cacheKey || '';
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let cachedTokens = 0;
+
+    if (!ctx.safetyGuard?.blocked && route.cacheEligible && cacheKey && !clientClosed) {
+      const endCache = startSpan(req, 'cache.lookup', { domain: 'chat_faq' });
+      const hit = getSemanticCache(cacheKey, { tenantId: ctx.tenant.id });
+      endCache({ status: hit.hit ? 'hit' : 'miss' });
+      if (hit.hit && hit.value?.reply) {
+        cacheHit = true;
+        routeTier = 'L0_CACHE';
+        provider = 'semantic_cache';
+        modelId = 'semantic-cache';
+        finalReply = hit.value.reply;
+        usedFallback = Boolean(hit.value.fallback);
+        cachedTokens = estimateTokens(ctx.message);
+      }
+    }
+
     // 1. status
     writeSse(res, {
       type: 'status',
       phase: 'searching',
+      routeTier,
+      promptPrefixKey: route.promptPrefixKey,
       tenantSlug: ctx.tenant.slug,
       avatarId: ctx.avatar?.id || null,
       avatarName: ctx.avatar?.name || '',
@@ -2502,26 +2721,13 @@ export function createTenantPublicRouter(options = {}) {
       });
     }
 
-    let finalReply = '';
-    let streamedAnyDelta = false;
-    let usedFallback = false;
-    let provider = 'tenant_guide_engine';
-    let modelId = 'tenant-guide-engine-v2';
-
     if (ctx.safetyGuard?.blocked) {
       finalReply = ctx.safetyGuard.reply;
       provider = 'safety_guardrail';
       modelId = ctx.safetyGuard.reason || 'safety_guardrail';
     } else {
-      const chatAgent = await getChatGuideAgent();
-      const canTryRealLlm = Boolean(
-        process.env.CHAT_GUIDE_FAKE_MODEL !== '1'
-        && chatAgent
-        && typeof chatAgent.streamShoppingGuideChat === 'function'
-        && typeof chatAgent.configureOpenAIFromEnv === 'function'
-        && chatAgent.configureOpenAIFromEnv()
-      );
-      if (canTryRealLlm && !clientClosed) {
+      if (!finalReply && realLlmAvailable && (route.tier === 'L2_FAST' || route.tier === 'L3_REASONING') && !clientClosed) {
+        const endLlm = startSpan(req, 'llm.stream', { tier: route.tier, modelId: route.modelId });
         try {
           for await (const ev of chatAgent.streamShoppingGuideChat({
             message: ctx.message,
@@ -2543,20 +2749,25 @@ export function createTenantPublicRouter(options = {}) {
                 markFirstDelta();
                 writeSse(res, { type: 'delta', text: safeChunk, ...(traceId ? { traceId } : {}) });
               }
-            } else if (ev.type === 'done' && ev.reply) {
+            } else if (ev.type === 'done' && ev.reply && !streamedAnyDelta) {
               finalReply = ev.reply;
             }
           }
           if (finalReply) {
             provider = 'llm_agent';
-            modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : 'llm';
+            modelId = typeof chatAgent.getChatModelName === 'function' ? chatAgent.getChatModelName() : route.modelId;
+            promptTokens = estimateTokens(ctx.message) + 220;
+            completionTokens = estimateTokens(finalReply);
           }
+          endLlm({ status: finalReply ? 'ok' : 'fallback' });
         } catch (err) {
+          endLlm({ status: 'error', meta: { error: err.message } });
           logWarn('chat.stream.llm_fallback', { requestId: traceId, tenant: ctx.tenant.slug, error: err.message });
         }
       }
 
       if (!finalReply && !clientClosed) {
+        const endRule = startSpan(req, 'rule.engine', { reason: route.reason });
         usedFallback = true;
         finalReply = buildTenantIntelligentReply({
           message: ctx.message,
@@ -2570,45 +2781,76 @@ export function createTenantPublicRouter(options = {}) {
           contextProductName: ctx.contextProductName,
           catalogSummary: ctx.catalogSummary,
         });
+        endRule({ status: 'ok' });
       }
     }
 
     // 统一经安全 + 高定去萌后置清洗
+    const endPost = startSpan(req, 'safety.post_filter');
     finalReply = applySafetyPostFilter(finalReply, {
       tenant: ctx.tenant,
       avatar: ctx.avatar,
       privacyConfig: ctx.privacyConfig,
     });
+    endPost({ status: 'ok' });
+
+    if (!cacheHit && !ctx.safetyGuard?.blocked && route.cacheEligible && cacheKey && finalReply) {
+      setSemanticCache({
+        key: cacheKey,
+        tenantId: ctx.tenant.id,
+        value: { reply: finalReply, fallback: usedFallback },
+        ttlSec: 1800,
+        estimatedSaveMicro: 15,
+      });
+    }
 
     // 4. 多段 delta 流式输出（保证任何模式下均有 >=1 条 delta）
     if (!streamedAnyDelta && finalReply && !clientClosed) {
-      const chunkSize = 24;
+      const chunkSize = cacheHit ? 64 : 24;
       for (let i = 0; i < finalReply.length; i += chunkSize) {
         if (clientClosed) break;
         markFirstDelta();
         writeSse(res, { type: 'delta', text: finalReply.slice(i, i + chunkSize), ...(traceId ? { traceId } : {}) });
-        await sleep(8);
+        if (!cacheHit) await sleep(6);
       }
     }
-
-    recordChatUsage(ctx.db, ctx.tenant.id, {
-      provider,
-      modelId,
-      costMicro: provider === 'llm_agent' ? 20 : 0,
-    });
 
     const streamFinishedAt = performance.now();
     const roundMs = (v) => Math.round(v * 10) / 10;
     const ttftMs = firstDeltaAt ? Math.max(0, roundMs(firstDeltaAt - streamStartedAt)) : null;
     const totalMs = Math.max(0, roundMs(streamFinishedAt - streamStartedAt));
 
-    // 结构化流式日志（含 TTFT / 总耗时 / 是否降级），便于运营排障
+    const econ = recordTurnEconomics({
+      tenantId: ctx.tenant.id,
+      traceId,
+      routeTier,
+      provider,
+      modelId,
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      ttftMs,
+      totalMs,
+      cacheKey,
+    });
+
+    recordChatUsage(ctx.db, ctx.tenant.id, {
+      provider,
+      modelId,
+      costMicro: econ?.upstreamCostMicro || 0,
+    });
+
+    // 结构化流式日志（含 TTFT / 总耗时 / 路由层级 / 缓存键）
     logInfo('chat.stream.done', {
       requestId: traceId,
       tenant: ctx.tenant.slug,
       provider,
       modelId,
+      routeTier,
+      cacheHit,
+      cacheKey: cacheKey || undefined,
       fallback: usedFallback,
+      budgetDowngraded: route.budgetDowngraded,
       ttftMs,
       totalMs,
       clientClosed,
@@ -2624,7 +2866,22 @@ export function createTenantPublicRouter(options = {}) {
         avatar: formatPublicAvatar(ctx.avatar),
         fallback: usedFallback,
         ...(traceId ? { traceId } : {}),
-        metrics: { ttftMs, totalMs, provider, modelId },
+        metrics: {
+          ttftMs,
+          totalMs,
+          provider,
+          modelId,
+          routeTier,
+          cacheHit,
+          cacheKey: cacheKey || null,
+          budgetDowngraded: route.budgetDowngraded,
+          promptPrefixKey: route.promptPrefixKey,
+          promptTokens: econ?.promptTokens || 0,
+          completionTokens: econ?.completionTokens || 0,
+          cachedTokens: econ?.cachedTokens || 0,
+          upstreamCostMicro: econ?.upstreamCostMicro || 0,
+          savedCostMicro: econ?.savedCostMicro || 0,
+        },
       });
       res.end();
     }
@@ -3440,12 +3697,41 @@ export function createTenantPublicRouter(options = {}) {
         req.tenant.id
       );
 
-      return { sceneId: row.id, votes: nextVotes };
+      return {
+        sceneId: row.id,
+        title: row.title || '搭配方案',
+        ownerUserId: row.user_id || null,
+        ownerAnonId: row.anon_id || '',
+        ownerPhone: row.customer_phone || '',
+        items: safeJsonParse(row.items_json, []),
+        votes: nextVotes,
+      };
     }, db);
 
     if (!voteResult) {
       return fail(res, 404, '未找到该分享搭配方案');
     }
+
+    emitRadarEvent({
+      tenantId: req.tenant.id,
+      leadType: 'tryon_radar',
+      sourceChannel: 'family_vote',
+      customerUserId: voteResult.ownerUserId,
+      anonId: voteResult.ownerAnonId,
+      customerName: voterName,
+      customerPhone: voteResult.ownerPhone,
+      intentItems: Array.isArray(voteResult.items) ? voteResult.items.slice(0, 5) : [],
+      payload: {
+        event: 'scene_vote',
+        sceneId: voteResult.sceneId,
+        shareToken,
+        itemIndex,
+        comment,
+        totalVotes: voteResult.votes.totalVotes,
+      },
+      chatSummary: `家人「${voterName}」为方案「${voteResult.title}」投了一票${comment ? `：${comment}` : ''}`,
+      persistLead: true,
+    });
 
     return ok(res, {
       sceneId: voteResult.sceneId,
@@ -3582,6 +3868,305 @@ export function createTenantPublicRouter(options = {}) {
       },
       notice: '我们已收到您的外观专利/著作权侵权通知，平台合规团队将在 24 小时内依法核验并处置。',
     }, 201);
+  }));
+
+  // ---------- 19. 长期体验跨设备客户偏好档案 (customer_profiles) ----------
+  router.get('/:slug/profile', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tierInfo = resolveConsumerTier({
+      customerSession: req.customerSession,
+      leadUnlocked: req.hasSubmittedLead,
+      passcodeUnlocked: req.passcodeUnlocked,
+    });
+    if (!req.customerSession?.userId) {
+      return ok(res, { synced: false, profile: null, consumerTier: tierInfo });
+    }
+    const row = db.prepare(`
+      SELECT * FROM customer_profiles WHERE tenant_id = ? AND user_id = ? LIMIT 1
+    `).get(req.tenant.id, req.customerSession.userId);
+    if (!row) {
+      return ok(res, { synced: true, profile: null, consumerTier: tierInfo });
+    }
+    return ok(res, {
+      synced: true,
+      consumerTier: tierInfo,
+      profile: {
+        preferredStyle: row.preferred_style || '',
+        budgetMinYuan: Number(row.budget_min_yuan) || 0,
+        budgetMaxYuan: Number(row.budget_max_yuan) || 0,
+        roomType: row.room_type || '',
+        roomSizeCm: row.room_size_cm || '',
+        elderlyMode: Boolean(row.elderly_mode),
+        lastProductId: row.last_product_id || '',
+        lastProductName: row.last_product_name || '',
+        lastSceneId: row.last_scene_id || '',
+        compareIds: safeJsonParse(row.compare_ids_json, []),
+        updatedAt: row.updated_at,
+      },
+    });
+  }));
+
+  router.put('/:slug/profile', wrapAsync(async (req, res) => {
+    if (!req.customerSession?.userId) {
+      return fail(res, 401, '登录后即可将您的户型偏好与挑选记录云端同步');
+    }
+    const db = getDb();
+    const body = req.body || {};
+    const existing = db.prepare('SELECT * FROM customer_profiles WHERE tenant_id = ? AND user_id = ? LIMIT 1')
+      .get(req.tenant.id, req.customerSession.userId);
+
+    const preferredStyle = body.preferredStyle !== undefined
+      ? stripXssPayload(body.preferredStyle).slice(0, 40)
+      : (existing?.preferred_style || '');
+    const budgetMinYuan = body.budgetMinYuan !== undefined
+      ? Math.max(0, Math.min(1_000_000, Math.round(Number(body.budgetMinYuan) || 0)))
+      : (Number(existing?.budget_min_yuan) || 0);
+    const rawBudgetMax = body.budgetMaxYuan !== undefined
+      ? Math.min(2_000_000, Math.round(Number(body.budgetMaxYuan) || 0))
+      : (Number(existing?.budget_max_yuan) || 0);
+    const budgetMaxYuan = rawBudgetMax > 0
+      ? Math.max(budgetMinYuan, rawBudgetMax)
+      : (body.budgetMaxYuan !== undefined ? budgetMinYuan : 0);
+    const roomType = body.roomType !== undefined
+      ? stripXssPayload(body.roomType).slice(0, 32)
+      : (existing?.room_type || '');
+    const roomSizeCm = body.roomSizeCm !== undefined
+      ? stripXssPayload(body.roomSizeCm).slice(0, 40)
+      : (existing?.room_size_cm || '');
+    const elderlyMode = body.elderlyMode !== undefined
+      ? (body.elderlyMode ? 1 : 0)
+      : (Number(existing?.elderly_mode) || 0);
+    const lastProductId = body.lastProductId !== undefined
+      ? stripXssPayload(String(body.lastProductId || '')).trim().slice(0, 64)
+      : (existing?.last_product_id || '');
+    const lastProductName = body.lastProductName !== undefined
+      ? stripXssPayload(body.lastProductName).slice(0, 80)
+      : (existing?.last_product_name || '');
+    const lastSceneId = body.lastSceneId !== undefined
+      ? stripXssPayload(String(body.lastSceneId || '')).trim().slice(0, 64)
+      : (existing?.last_scene_id || '');
+    const compareIds = Array.isArray(body.compareIds)
+      ? body.compareIds.map((x) => stripXssPayload(String(x || '')).trim().slice(0, 64)).filter(Boolean).slice(0, 6)
+      : safeJsonParse(existing?.compare_ids_json, []);
+    const now = new Date().toISOString();
+
+    if (existing) {
+      db.prepare(`
+        UPDATE customer_profiles
+        SET preferred_style = ?, budget_min_yuan = ?, budget_max_yuan = ?,
+            room_type = ?, room_size_cm = ?, elderly_mode = ?,
+            last_product_id = ?, last_product_name = ?, last_scene_id = ?,
+            compare_ids_json = ?, updated_at = ?
+        WHERE tenant_id = ? AND user_id = ?
+      `).run(
+        preferredStyle, budgetMinYuan, budgetMaxYuan,
+        roomType, roomSizeCm, elderlyMode,
+        lastProductId, lastProductName, lastSceneId,
+        JSON.stringify(compareIds), now,
+        req.tenant.id, req.customerSession.userId
+      );
+    } else {
+      db.prepare(`
+        INSERT INTO customer_profiles (
+          id, tenant_id, user_id, preferred_style, budget_min_yuan, budget_max_yuan,
+          room_type, room_size_cm, elderly_mode, last_product_id, last_product_name,
+          last_scene_id, compare_ids_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        newId('prof'), req.tenant.id, req.customerSession.userId,
+        preferredStyle, budgetMinYuan, budgetMaxYuan,
+        roomType, roomSizeCm, elderlyMode,
+        lastProductId, lastProductName, lastSceneId,
+        JSON.stringify(compareIds), now
+      );
+    }
+
+    return ok(res, {
+      synced: true,
+      profile: {
+        preferredStyle, budgetMinYuan, budgetMaxYuan, roomType, roomSizeCm,
+        elderlyMode: Boolean(elderlyMode), lastProductId, lastProductName, lastSceneId,
+        compareIds, updatedAt: now,
+      },
+    });
+  }));
+
+  // ---------- 20. 商业价值闭环：防篡改可分享定制报价单 + 到店核销券 ----------
+  router.post('/:slug/quotes', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const productId = String(body.productId || '').trim();
+    if (!productId) return fail(res, 400, '请选择要生成报价单的商品');
+
+    const found = findTenantAccessibleProduct(db, req.tenant.id, productId);
+    if (!found || !found.product) {
+      return fail(res, 404, '未找到该商品或已下架');
+    }
+    const { product, supplyLink, listing } = found;
+    const { pricingPolicy, fabricPalette } = req.tenantParsed;
+
+    // 严禁采信客户端传入的 basePriceFen / totalPriceFen，完全以服务端定价为准
+    const dto = formatProductForViewer(product, {
+      viewerRole: 'owner',
+      tenantPricingPolicy: pricingPolicy,
+      supplyLink,
+      listing,
+    });
+    const basePriceFen = Math.max(0, Number(dto.retailPriceFen || product.min_retail_price_fen) || 0);
+    if (pricingPolicy?.mode === 'l0_blind' && !req.leadUnlocked && !req.customerSession) {
+      return fail(res, 403, '该门店为保密价模式，请先留资解锁直享价后再生成正式报价单');
+    }
+
+    const calc = calculateCustomFurniturePrice({
+      basePriceFen,
+      fabricGrade: body.fabricGrade || 'A',
+      extraCm: body.extraCm || 0,
+      chaiseSide: body.chaiseSide || 'none',
+      modules: Array.isArray(body.modules) ? body.modules : [],
+      fabricPalette,
+    });
+
+    const id = newId('qt');
+    const shareToken = `q_${crypto.randomBytes(8).toString('hex')}`;
+    const couponCode = `YX-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 14 * 86400 * 1000).toISOString();
+    const customerName = stripXssPayload(body.customerName || '').slice(0, 40);
+    const customerPhone = String(body.customerPhone || req.customerSession?.phone || '').trim();
+    if (customerPhone && !isValidChinaPhone(customerPhone)) {
+      return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    }
+    const anonId = String(body.anonId || req.headers['x-anon-id'] || '').trim().slice(0, 64);
+
+    db.prepare(`
+      INSERT INTO quote_sheets (
+        id, tenant_id, share_token, creator_user_id, anon_id,
+        customer_name, customer_phone, product_id, product_name,
+        fabric_grade, extra_cm, chaise_side, modules_json, calc_result_json,
+        total_price_fen, view_count, status, coupon_code, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?, ?, ?)
+    `).run(
+      id,
+      req.tenant.id,
+      shareToken,
+      req.customerSession?.userId || null,
+      anonId,
+      customerName,
+      customerPhone,
+      product.id,
+      listing?.custom_name || product.name,
+      calc.fabricGrade,
+      calc.extraCm,
+      calc.chaiseSide,
+      JSON.stringify(Array.isArray(body.modules) ? body.modules : []),
+      JSON.stringify(calc),
+      calc.totalPriceFen,
+      couponCode,
+      now.toISOString(),
+      expiresAt
+    );
+
+    return ok(res, {
+      quote: {
+        id,
+        shareToken,
+        shareUrl: `/s/${req.tenant.slug}?quote=${shareToken}`,
+        productId: product.id,
+        productName: listing?.custom_name || product.name,
+        couponCode,
+        status: 'active',
+        calc,
+        totalPriceFen: calc.totalPriceFen,
+        formattedTotal: calc.formattedTotal,
+        createdAt: now.toISOString(),
+        expiresAt,
+      },
+    }, 201);
+  }));
+
+  router.get('/:slug/quotes/:shareToken', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const row = db.prepare(`
+      SELECT * FROM quote_sheets WHERE share_token = ? AND tenant_id = ? LIMIT 1
+    `).get(String(req.params.shareToken || '').trim(), req.tenant.id);
+    if (!row) return fail(res, 404, '未找到该定制报价单或已失效');
+
+    db.prepare('UPDATE quote_sheets SET view_count = view_count + 1 WHERE id = ?').run(row.id);
+
+    const effectiveStatus = (row.status === 'active' && row.expires_at && row.expires_at < new Date().toISOString())
+      ? 'expired'
+      : row.status;
+
+    return ok(res, {
+      quote: {
+        id: row.id,
+        shareToken: row.share_token,
+        tenantSlug: req.tenant.slug,
+        productId: row.product_id,
+        productName: row.product_name,
+        customerName: row.customer_name || '',
+        customerPhoneMasked: maskPhone(row.customer_phone),
+        fabricGrade: row.fabric_grade,
+        extraCm: Number(row.extra_cm) || 0,
+        chaiseSide: row.chaise_side,
+        calc: safeJsonParse(row.calc_result_json, {}),
+        totalPriceFen: Number(row.total_price_fen) || 0,
+        viewCount: (Number(row.view_count) || 0) + 1,
+        couponCode: row.coupon_code,
+        couponRedeemedAt: row.coupon_redeemed_at || null,
+        status: effectiveStatus,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+      },
+    });
+  }));
+
+  router.get('/:slug/quotes', wrapAsync(async (req, res) => {
+    const db = getDb();
+    const phone = String(req.query.phone || '').trim();
+    const anonId = String(req.query.anonId || req.headers['x-anon-id'] || '').trim();
+    if (!req.customerSession?.userId && phone && !isValidChinaPhone(phone)) {
+      return fail(res, 400, '请输入有效的 11 位中国大陆手机号');
+    }
+    let rows = [];
+    let isVerifiedOwner = false;
+    if (req.customerSession?.userId) {
+      isVerifiedOwner = true;
+      rows = db.prepare(`
+        SELECT * FROM quote_sheets
+        WHERE tenant_id = ? AND (creator_user_id = ? OR (customer_phone != '' AND customer_phone = ?))
+        ORDER BY created_at DESC LIMIT 30
+      `).all(req.tenant.id, req.customerSession.userId, req.customerSession.phone || '');
+    } else if (phone && isValidChinaPhone(phone)) {
+      rows = db.prepare(`
+        SELECT * FROM quote_sheets WHERE tenant_id = ? AND customer_phone = ? ORDER BY created_at DESC LIMIT 30
+      `).all(req.tenant.id, phone);
+    } else if (anonId) {
+      rows = db.prepare(`
+        SELECT * FROM quote_sheets WHERE tenant_id = ? AND anon_id = ? ORDER BY created_at DESC LIMIT 30
+      `).all(req.tenant.id, anonId);
+    }
+    const nowIso = new Date().toISOString();
+    return ok(res, {
+      quotes: rows.map((r) => {
+        const canRevealCoupon = isVerifiedOwner || (Boolean(anonId) && r.anon_id === anonId);
+        const effStatus = (r.status === 'active' && r.expires_at && r.expires_at < nowIso) ? 'expired' : r.status;
+        return {
+          id: r.id,
+          shareToken: r.share_token,
+          productId: r.product_id,
+          productName: r.product_name,
+          customerPhoneMasked: maskPhone(r.customer_phone),
+          totalPriceFen: Number(r.total_price_fen) || 0,
+          couponCode: canRevealCoupon ? r.coupon_code : (r.coupon_code ? `${String(r.coupon_code).slice(0, 4)}****` : ''),
+          couponRedeemedAt: r.coupon_redeemed_at || null,
+          status: effStatus,
+          viewCount: Number(r.view_count) || 0,
+          createdAt: r.created_at,
+          expiresAt: r.expires_at,
+        };
+      }),
+    });
   }));
 
   // ---------- 18. GET /:slug/edge/config & POST /:slug/inference/tasks（端云协同增量端点，默认 disabled） ----------

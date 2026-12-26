@@ -56,7 +56,9 @@ function isValidColor(hex) {
 
 /* ------------------------------------------------------------------ 纹理 */
 
-const TEX_CACHE = new Map();
+/** 3D 家具面料与实木程序化纹理缓存（语义命名，供调试与运维清查） */
+const FABRIC_TEXTURE_CACHE = new Map();
+export const FABRIC_TEXTURE_CACHE_NAME = 'yxjia-3d-fabric-textures-v2';
 
 // node 侧冒烟没有 document，纹理只能懒生成
 function hasCanvas() {
@@ -133,21 +135,21 @@ const TEX_REPEAT = { fabric: 1, tech: 1, wood: 0.45 };
 export function textureFor(materialId) {
   const id = materialSpec(materialId).id;
   if (id === 'leather') return null;
-  if (TEX_CACHE.has(id)) return TEX_CACHE.get(id);
+  if (FABRIC_TEXTURE_CACHE.has(id)) return FABRIC_TEXTURE_CACHE.get(id);
   let tex = null;
   try {
     if (hasCanvas()) tex = makeCanvasTexture(PAINTERS[id], TEX_REPEAT[id]);
   } catch (err) {
     tex = null; // canvas 不可用时降级为纯色
   }
-  TEX_CACHE.set(id, tex);
+  FABRIC_TEXTURE_CACHE.set(id, tex);
   return tex;
 }
 
 /** viewer.dispose() 时调用：释放模块级纹理缓存 */
 export function disposeSharedAssets() {
-  for (const tex of TEX_CACHE.values()) tex && tex.dispose && tex.dispose();
-  TEX_CACHE.clear();
+  for (const tex of FABRIC_TEXTURE_CACHE.values()) tex && tex.dispose && tex.dispose();
+  FABRIC_TEXTURE_CACHE.clear();
 }
 
 /* ------------------------------------------------------------------ 几何 */

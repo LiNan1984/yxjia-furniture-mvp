@@ -1350,3 +1350,64 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== v2.2 Trace 瀑布图与脱敏日志检索 ==================== */
+.trace-wf-box {
+  background: var(--ops-surface-soft);
+  border: 1px solid var(--ops-border);
+  border-radius: var(--ops-radius-sm);
+  padding: 14px 16px;
+}
+
+.wf-row {
+  display: grid;
+  grid-template-columns: 180px 1fr 78px 72px;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--ops-border);
+  font-size: 12.5px;
+}
+
+.wf-row:last-child { border-bottom: 0; }
+.wf-bar-track {
+  position: relative;
+  height: 14px;
+  background: #ECE8DF;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.wf-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ops-info);
+  min-width: 6px;
+}
+.wf-bar-fill.is-hit { background: var(--ops-success); }
+.wf-bar-fill.is-error { background: var(--ops-danger); }
+.wf-bar-fill.is-blocked { background: var(--ops-warn); }
+
+.ops-log-console {
+  background: #1A1C1F;
+  color: #E7E4DE;
+  border-radius: var(--ops-radius-sm);
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  max-height: 460px;
+  overflow: auto;
+}
+.log-line {
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  word-break: break-all;
+}
+.log-line.is-warn { color: #FCD34D; }
+.log-line.is-error { color: #FCA5A5; }
+.ops-cache-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+  color: var(--ops-ink);
+}

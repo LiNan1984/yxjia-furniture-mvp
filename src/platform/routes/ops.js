@@ -26,6 +26,11 @@ import {
 import { cleanupExpiredRooms } from '../services/retention-cleanup.js';
 import { checkPostgresReadiness } from '../db/postgres-adapter.js';
 import { getLlmStatus } from '../services/llm-client.js';
+import { getTokenEconomicsSummary, upsertTenantBudget } from '../services/token-economics.js';
+import { listRecentTraces, getTraceWaterfall } from '../services/trace.js';
+import { queryLogs } from '../services/logger.js';
+import { listSemanticCacheEntries, purgeSemanticCache, invalidateTenantCache } from '../services/semantic-cache.js';
+import { writeAuditLog, queryAuditLogs } from '../services/rbac.js';
 
 export const PLAN_CATALOG = {
   trial: {
@@ -157,16 +162,29 @@ export function createOpsRouter() {
       return fail(res, 401, '需要平台超级管理员权限，请先登录运维大盘');
     }
 
+    const db = getDb();
+    const adminRow = db.prepare('SELECT is_platform_admin FROM users WHERE id = ? LIMIT 1').get(session.userId);
+    const opsRole = Number(adminRow?.is_platform_admin) === 2 ? 'ops_auditor' : 'ops_admin';
+
     req.opsSession = session;
+    req.opsRole = opsRole;
     req.opsUser = {
       id: session.userId,
       phone: session.phone,
       maskedPhone: session.maskedPhone,
       nickname: session.nickname,
       isPlatformAdmin: true,
+      opsRole,
     };
     return next();
   });
+
+  const requireOpsWrite = (req, res, next) => {
+    if (req.opsRole !== 'ops_admin') {
+      return fail(res, 403, '只读合规审计员账号无权执行变更操作，请联系平台超管');
+    }
+    return next();
+  };
 
   // ---------- 1. POST /login ----------
   router.post('/login', wrapAsync(async (req, res) => {
@@ -180,7 +198,7 @@ export function createOpsRouter() {
     const db = getDb();
     const user = db.prepare(`
       SELECT * FROM users
-      WHERE phone = ? AND status = 'active' AND is_platform_admin = 1
+      WHERE phone = ? AND status = 'active' AND is_platform_admin >= 1
       LIMIT 1
     `).get(phone);
 
@@ -188,6 +206,7 @@ export function createOpsRouter() {
       return fail(res, 401, '超管手机号或密码错误');
     }
 
+    const opsRole = Number(user.is_platform_admin) === 2 ? 'ops_auditor' : 'ops_admin';
     const session = createSession({
       userId: user.id,
       tenantId: null,
@@ -197,6 +216,17 @@ export function createOpsRouter() {
 
     res.append('Set-Cookie', buildSessionCookie(session.token, { maxAgeSec: 12 * 3600 }));
 
+    writeAuditLog({
+      actorUserId: user.id,
+      actorPhone: user.phone,
+      actorRole: opsRole,
+      action: 'ops.login',
+      targetType: 'session',
+      targetId: user.id,
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
+
     return ok(res, {
       token: session.token,
       user: {
@@ -205,6 +235,7 @@ export function createOpsRouter() {
         maskedPhone: maskPhone(user.phone),
         nickname: user.nickname,
         isPlatformAdmin: true,
+        opsRole,
       },
     });
   }));
@@ -402,7 +433,7 @@ export function createOpsRouter() {
   }));
 
   // ---------- 4. PATCH /tenants/:id ----------
-  router.patch('/tenants/:id', wrapAsync(async (req, res) => {
+  router.patch('/tenants/:id', requireOpsWrite, wrapAsync(async (req, res) => {
     const db = getDb();
     const tenantId = req.params.id;
     const body = req.body || {};
@@ -510,6 +541,19 @@ export function createOpsRouter() {
 
     const updatedTenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
     const updatedSub = db.prepare('SELECT * FROM subscriptions WHERE tenant_id = ?').get(tenantId);
+
+    writeAuditLog({
+      tenantId,
+      actorUserId: req.opsUser.id,
+      actorPhone: req.opsUser.phone,
+      actorRole: req.opsRole || 'ops_admin',
+      action: body.status === 'suspended' ? 'ops.tenant.suspend' : (planSpec ? 'ops.tenant.plan_change' : (addCredits > 0 ? 'ops.credit.topup' : 'ops.tenant.update')),
+      targetType: 'tenant',
+      targetId: tenantId,
+      diff: { status: nextStatus, verifyStatus: nextVerify, planCode: planSpec?.planCode || null, addCredits },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
 
     return ok(res, {
       tenant: {
@@ -636,7 +680,7 @@ export function createOpsRouter() {
     });
   }));
 
-  router.post('/takedowns', wrapAsync(async (req, res) => {
+  router.post('/takedowns', requireOpsWrite, wrapAsync(async (req, res) => {
     const db = getDb();
     const body = req.body || {};
     const tenantId = String(body.tenantId || '').trim();
@@ -676,10 +720,23 @@ export function createOpsRouter() {
       WHERE tk.id = ?
     `).get(id);
 
+    writeAuditLog({
+      tenantId: tenant.id,
+      actorUserId: req.opsUser.id,
+      actorPhone: req.opsUser.phone,
+      actorRole: req.opsRole || 'ops_admin',
+      action: 'ops.takedown.create',
+      targetType: 'ip_takedown_ticket',
+      targetId: id,
+      diff: { productId: resolvedProductId, complainantName: complainantName.slice(0, 80), patentNo: patentNo.slice(0, 80) },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
+
     return ok(res, { ticket: formatTakedownRow(row) }, 201);
   }));
 
-  router.post('/takedowns/:id/resolve', wrapAsync(async (req, res) => {
+  router.post('/takedowns/:id/resolve', requireOpsWrite, wrapAsync(async (req, res) => {
     const db = getDb();
     const ticketId = req.params.id;
     const existing = db.prepare('SELECT * FROM ip_takedown_tickets WHERE id = ?').get(ticketId);
@@ -731,14 +788,42 @@ export function createOpsRouter() {
       WHERE tk.id = ?
     `).get(ticketId);
 
+    if (existing.product_id && (action === 'hide_product' || action === 'restore_product') && updated?.tenant_slug) {
+      invalidateTenantCache(updated.tenant_slug, ['catalog', 'chat_faq']);
+    }
+
+    writeAuditLog({
+      tenantId: existing.tenant_id,
+      actorUserId: req.opsUser.id,
+      actorPhone: req.opsUser.phone,
+      actorRole: req.opsRole || 'ops_admin',
+      action: `ops.takedown.${action}`,
+      targetType: 'ip_takedown_ticket',
+      targetId: ticketId,
+      diff: { nextStatus, note, productId: existing.product_id },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
+
     return ok(res, { ticket: formatTakedownRow(updated) });
   }));
 
   // ---------- 7. 超管手动/定时触发 90 天过期房间照物理清理 ----------
-  router.post('/compliance/retention-cleanup', wrapAsync(async (req, res) => {
+  router.post('/compliance/retention-cleanup', requireOpsWrite, wrapAsync(async (req, res) => {
     const dryRun = Boolean(req.body?.dryRun);
     const uploadsDir = String(req.app?.locals?.platformUploadsDir || '');
     const result = cleanupExpiredRooms({ uploadsDir, dryRun });
+    writeAuditLog({
+      actorUserId: req.opsUser.id,
+      actorPhone: req.opsUser.phone,
+      actorRole: req.opsRole || 'ops_admin',
+      action: 'ops.compliance.retention_cleanup',
+      targetType: 'rooms',
+      targetId: dryRun ? 'dry_run' : 'live',
+      diff: { dryRun, deletedRows: result.deletedRows || 0, deletedFiles: result.deletedFiles || 0 },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
     return ok(res, result);
   }));
 
@@ -756,6 +841,122 @@ export function createOpsRouter() {
       },
       checkedAt: new Date().toISOString(),
     });
+  }));
+
+  // ---------- 9. Token 经济性与租户预算大盘 ----------
+  router.get('/token-economics', wrapAsync(async (req, res) => {
+    const rawTenant = String(req.query.tenantId || '').trim();
+    let tenantId = null;
+    if (rawTenant) {
+      const db = getDb();
+      const found = db.prepare('SELECT id FROM tenants WHERE id = ? OR slug = ? LIMIT 1').get(rawTenant, rawTenant);
+      if (!found) return fail(res, 404, '未找到对应租户');
+      tenantId = found.id;
+    }
+    const days = parseInt(req.query.days || '30', 10) || 30;
+    const summary = getTokenEconomicsSummary({ tenantId, days });
+    return ok(res, summary);
+  }));
+
+  router.put('/tenants/:id/budget', requireOpsWrite, wrapAsync(async (req, res) => {
+    const db = getDb();
+    const tenant = db.prepare('SELECT id, slug, name FROM tenants WHERE id = ? OR slug = ?').get(req.params.id, req.params.id);
+    if (!tenant) return fail(res, 404, '未找到对应租户');
+    const body = req.body || {};
+    const budget = upsertTenantBudget(tenant.id, {
+      monthlyTokenLimit: body.monthlyTokenLimit,
+      monthlyCostLimitMicro: body.monthlyCostLimitMicro,
+      monthlyCostLimitYuan: body.monthlyCostLimitYuan,
+      alertPct: body.alertPct,
+      downgradeOnExceed: body.downgradeOnExceed,
+    });
+    writeAuditLog({
+      tenantId: tenant.id,
+      actorUserId: req.opsUser.id,
+      actorPhone: req.opsUser.phone,
+      actorRole: req.opsRole || 'ops_admin',
+      action: 'ops.tenant.budget_update',
+      targetType: 'tenant_token_budget',
+      targetId: tenant.id,
+      diff: {
+        monthlyTokenLimit: budget.monthlyTokenLimit,
+        monthlyCostLimitMicro: budget.monthlyCostLimitMicro,
+        alertPct: budget.alertPct,
+        downgradeOnExceed: budget.downgradeOnExceed,
+      },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
+    return ok(res, { tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name }, budget });
+  }));
+
+  // ---------- 10. Trace 全链路瀑布图排查台 ----------
+  router.get('/traces', wrapAsync(async (req, res) => {
+    const tenantId = String(req.query.tenantId || '').trim() || null;
+    const limit = parseInt(req.query.limit || '40', 10) || 40;
+    const onlySlow = req.query.onlySlow === '1' || req.query.onlySlow === 'true';
+    const traces = listRecentTraces({ tenantId, limit, onlySlow });
+    return ok(res, { traces, total: traces.length });
+  }));
+
+  router.get('/traces/:traceId', wrapAsync(async (req, res) => {
+    const tenantId = String(req.query.tenantId || '').trim() || null;
+    const wf = getTraceWaterfall(req.params.traceId, { tenantId });
+    return ok(res, wf);
+  }));
+
+  // ---------- 11. 结构化脱敏日志检索 ----------
+  router.get('/logs', wrapAsync(async (req, res) => {
+    const result = queryLogs({
+      level: req.query.level || '',
+      traceId: req.query.traceId || '',
+      tenant: req.query.tenant || '',
+      q: req.query.q || '',
+      limit: req.query.limit || 100,
+    });
+    return ok(res, result);
+  }));
+
+  // ---------- 12. 语义化缓存治理（查看 / 精准清理） ----------
+  router.get('/caches', wrapAsync(async (req, res) => {
+    const result = listSemanticCacheEntries({
+      tenantSlug: req.query.tenantSlug || null,
+      domain: req.query.domain || null,
+      limit: req.query.limit || 100,
+    });
+    return ok(res, result);
+  }));
+
+  router.post('/caches/purge', requireOpsWrite, wrapAsync(async (req, res) => {
+    const body = req.body || {};
+    const tenantSlug = String(body.tenantSlug || '').trim() || null;
+    const domain = String(body.domain || '').trim() || null;
+    const cacheKey = String(body.cacheKey || '').trim() || null;
+    const deleted = purgeSemanticCache({ tenantSlug, domain, cacheKey });
+    writeAuditLog({
+      actorUserId: req.opsUser.id,
+      actorPhone: req.opsUser.phone,
+      actorRole: req.opsRole || 'ops_admin',
+      action: 'ops.cache.purge',
+      targetType: 'response_cache',
+      targetId: cacheKey || `${tenantSlug || '*'}:${domain || '*'}`,
+      diff: { tenantSlug, domain, cacheKey, deleted },
+      traceId: req.requestId || '',
+      ip: req.ip || '',
+    });
+    return ok(res, { deleted, tenantSlug, domain, cacheKey });
+  }));
+
+  // ---------- 13. 不可变 RBAC 审计日志 ----------
+  router.get('/audit-logs', wrapAsync(async (req, res) => {
+    const result = queryAuditLogs({
+      tenantId: String(req.query.tenantId || '').trim() || null,
+      action: String(req.query.action || '').trim(),
+      actorRole: String(req.query.actorRole || '').trim(),
+      limit: req.query.limit || 50,
+      offset: req.query.offset || 0,
+    });
+    return ok(res, result);
   }));
 
   return router;

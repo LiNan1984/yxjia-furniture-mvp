@@ -118,3 +118,7 @@ docs/*.pdf
 
 # ---- 工具本地台账（图片 → 商品 ID 的摄入记录，只在 开发 机上有意义）----
 tools/.ingested.local-staging.json
+
+# ---- 评测报告与 Agent 过程状态（不入库）----
+reports/
+.claude/work-state/

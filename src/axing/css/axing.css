@@ -521,7 +521,7 @@ img{display:block;max-width:100%;}
 }
 .ax-composer__input::placeholder{color:var(--c-gray);}
 .ax-composer__btn{
-  width:34px;height:34px;border-radius:50%;flex:0 0 auto;
+  width:44px;height:44px;min-width:44px;min-height:44px;border-radius:50%;flex:0 0 auto;
   display:flex;align-items:center;justify-content:center;color:var(--c-charcoal);
   transition:background .3s var(--ease);
 }

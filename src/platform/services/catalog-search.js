@@ -470,6 +470,8 @@ export function extractCatalogIntentFromQuery(rawQuery) {
   const specificFeatureTokens = tokens.filter((tk) => (
     !GENERIC_CATEGORY_TOKENS.has(tk)
     && !/^(推荐|介绍|看看|有什么|有哪些|哪款|一款|几款|一下|你们|你们家|店里|本店|现货|主推|预算|以内|以下|左右|可以|放得下|合适|适合)$/.test(tk)
+    // 排除纯代词/属性追问短语（如“它交期几天”“这款多少钱”），避免破坏多轮 resolveContextualQuery 指代消解
+    && !/^(?:这款|这个|那款|它|上面那款)?(?:能改尺寸吗|能改尺吗|改尺寸|改尺|交期几天|交期多久|交期|几天发货|多久发货|多久|什么材质|怎么保养|多少钱|最低多少|怎么卖|什么价|有现货吗|有货吗|怎么样)$/.test(tk)
   ));
 
   const isGeneralBrowse = /(推荐|介绍|现货|主推|爆款|热门|看看|有哪些|有什么|哪款|试摆|摆进|客厅照)/.test(text)

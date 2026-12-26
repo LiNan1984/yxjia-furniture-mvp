@@ -1,7 +1,0 @@
-{
-  "list": "ponytail-audit",
-  "tasks": [
-    { "task": "P1 删除 index.v1.html", "status": "done" },
-    { "task": "P1 验证零回归", "status": "done" }
-  ]
-}

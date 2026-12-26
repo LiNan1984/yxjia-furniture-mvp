@@ -814,15 +814,202 @@ function renderTakedownsTable() {
 
 function applyViewMode() {
   const mode = state.activeView;
-  $('#sec-overview').hidden = false;
+  $('#sec-overview').hidden = mode === 'tokens' || mode === 'traces' || mode === 'logs' || mode === 'caches';
   $('#sec-tenants').hidden = mode !== 'all' && mode !== 'tenants';
   $('#sec-ledger').hidden = mode !== 'all' && mode !== 'ledger';
   const compSec = $('#sec-compliance');
   if (compSec) compSec.hidden = mode !== 'all' && mode !== 'compliance';
+  const tokSec = $('#sec-tokens');
+  if (tokSec) tokSec.hidden = mode !== 'tokens';
+  const trSec = $('#sec-traces');
+  if (trSec) trSec.hidden = mode !== 'traces';
+  const lgSec = $('#sec-logs');
+  if (lgSec) lgSec.hidden = mode !== 'logs';
+  const caSec = $('#sec-caches');
+  if (caSec) caSec.hidden = mode !== 'caches';
 
   $$('.nav-item[data-view]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === mode);
   });
+
+  if (mode === 'tokens') loadTokenEconomics();
+  else if (mode === 'traces') loadTraces();
+  else if (mode === 'logs') loadLogs();
+  else if (mode === 'caches') { loadCaches(); loadAuditLogs(); }
+}
+
+async function loadTokenEconomics() {
+  try {
+    const res = await opsFetch('/api/ops/token-economics?days=30');
+    const d = res?.data || res || {};
+    const t = d.totals || {};
+    const ttft = d.ttft || {};
+    const kpiEl = $('#ops-token-kpis');
+    if (kpiEl) {
+      kpiEl.innerHTML = `
+        <article class="kpi-card"><div class="kpi-card__top"><span class="kpi-card__label">总对话轮数 / 零成本率</span><span class="pill pill--success">${t.zeroCostRate ?? 0}% 零成本</span></div><div class="kpi-card__value">${t.totalTurns || 0}</div><div class="kpi-card__sub">缓存命中 ${t.cacheHitTurns || 0} · 规则直出 ${t.ruleTurns || 0}</div></article>
+        <article class="kpi-card"><div class="kpi-card__top"><span class="kpi-card__label">累计 Token 用量</span><span class="pill pill--info">前缀命中 ${t.cachedTokens || 0}</span></div><div class="kpi-card__value">${(t.totalTokens || 0).toLocaleString('zh-CN')}</div><div class="kpi-card__sub">输入 ${t.promptTokens || 0} · 输出 ${t.completionTokens || 0}</div></article>
+        <article class="kpi-card"><div class="kpi-card__top"><span class="kpi-card__label">真实成本 / 节省金额</span><span class="pill pill--accent">CPL ¥${Number(t.cplYuan || 0).toFixed(4)}</span></div><div class="kpi-card__value">${formatExactCostYuan(t.upstreamCostYuan || 0)}</div><div class="kpi-card__sub">对比基线已省 ${formatExactCostYuan(t.savedCostYuan || 0)}</div></article>
+        <article class="kpi-card"><div class="kpi-card__top"><span class="kpi-card__label">TTFT 首字延迟分位</span><span class="pill pill--neutral">${ttft.samples || 0} 样本</span></div><div class="kpi-card__value">${ttft.p50Ms ?? '--'}ms</div><div class="kpi-card__sub">P95 ${ttft.p95Ms ?? '--'}ms · P99 ${ttft.p99Ms ?? '--'}ms</div></article>
+      `;
+    }
+    const tierBody = $('#ops-tier-tbody');
+    if (tierBody) {
+      const tiers = Array.isArray(d.byTier) ? d.byTier : [];
+      tierBody.innerHTML = tiers.length ? tiers.map((r) => `
+        <tr>
+          <td><code>${escapeHtml(r.routeTier)}</code></td>
+          <td>${r.turns}</td>
+          <td>${r.tokens}</td>
+          <td class="col-num">${formatExactCostYuan(r.costYuan)}</td>
+          <td class="col-num" style="color:var(--ops-success);">${formatExactCostYuan(r.savedYuan)}</td>
+          <td class="col-num">${r.avgTtftMs ?? '--'}ms</td>
+        </tr>
+      `).join('') : '<tr><td colspan="6" class="table-empty">暂无对话 Token 记录，先在展厅发起几轮对话即可采集</td></tr>';
+    }
+    const bBody = $('#ops-budget-tbody');
+    if (bBody) {
+      const budgets = Array.isArray(d.budgets) ? d.budgets : [];
+      bBody.innerHTML = budgets.length ? budgets.map((b) => {
+        const pillCls = b.status === 'exceeded' ? 'pill--danger' : (b.status === 'warning' ? 'pill--warn' : 'pill--success');
+        const label = b.status === 'exceeded' ? '已超限降级' : (b.status === 'warning' ? '接近告警' : '健康');
+        return `
+          <tr>
+            <td><strong>${escapeHtml(b.name || b.slug)}</strong><br><span class="plan-fee">${escapeHtml(b.slug)}</span></td>
+            <td>${b.usedTokens} / ${b.monthlyTokenLimit} (${b.tokenUsagePct}%)</td>
+            <td>${formatExactCostYuan(b.usedCostYuan)} / ¥${Number(b.monthlyCostLimitYuan || 0).toFixed(2)}</td>
+            <td>${b.alertPct}%</td>
+            <td><span class="pill ${pillCls}">${label}</span></td>
+            <td class="col-actions"><button type="button" class="btn btn--outline btn--xs" data-budget-tenant="${escapeHtml(b.tenantId)}" data-budget-limit="${b.monthlyTokenLimit}">调整上限</button></td>
+          </tr>
+        `;
+      }).join('') : '<tr><td colspan="6" class="table-empty">暂无租户预算记录</td></tr>';
+    }
+  } catch (err) {
+    showToast(err.message || '加载 Token 经济性数据失败', 'error');
+  }
+}
+
+async function loadTraces() {
+  try {
+    const slow = $('#ops-trace-slow-only')?.checked ? '1' : '0';
+    const res = await opsFetch(`/api/ops/traces?limit=40&onlySlow=${slow}`);
+    const traces = res?.data?.traces || res?.traces || [];
+    const tbody = $('#ops-traces-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = traces.length ? traces.map((tr) => `
+      <tr>
+        <td><button type="button" class="btn btn--outline btn--xs" data-trace-id="${escapeHtml(tr.traceId)}"><code>${escapeHtml(tr.traceId)}</code></button></td>
+        <td>${tr.spanCount}</td>
+        <td class="col-num">${tr.maxDurationMs}ms</td>
+        <td class="col-num">${tr.sumDurationMs}ms</td>
+        <td>${tr.cacheHit ? '<span class="pill pill--success">缓存命中</span> ' : ''}${tr.hasError ? '<span class="pill pill--danger">含错误</span>' : '<span class="pill pill--neutral">正常</span>'}</td>
+        <td>${escapeHtml(formatDateTime(tr.startedAt))}</td>
+      </tr>
+    `).join('') : '<tr><td colspan="6" class="table-empty">暂无 Trace 链路数据</td></tr>';
+  } catch (err) {
+    showToast(err.message || '加载 Trace 链路失败', 'error');
+  }
+}
+
+async function loadTraceWaterfall(traceId) {
+  const box = $('#ops-trace-waterfall');
+  if (!box) return;
+  try {
+    const res = await opsFetch(`/api/ops/traces/${encodeURIComponent(traceId)}`);
+    const d = res?.data || res || {};
+    const spans = Array.isArray(d.spans) ? d.spans : [];
+    const maxMs = Math.max(1, ...spans.map((s) => Number(s.durationMs) || 0));
+    box.hidden = false;
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong>链路瀑布图 · <code>${escapeHtml(traceId)}</code>（共 ${spans.length} 个阶段 · 累计 ${d.sumMs || 0}ms）</strong>
+        <button type="button" class="btn btn--outline btn--xs" onclick="this.closest('#ops-trace-waterfall').hidden=true">收起</button>
+      </div>
+      ${spans.map((s) => {
+        const pct = Math.max(3, Math.min(100, Math.round(((Number(s.durationMs) || 0) / maxMs) * 100)));
+        const cls = s.status === 'hit' ? 'is-hit' : (s.status === 'error' ? 'is-error' : (s.status === 'blocked' ? 'is-blocked' : ''));
+        return `<div class="wf-row"><code>${escapeHtml(s.spanName)}</code><div class="wf-bar-track"><div class="wf-bar-fill ${cls}" style="width:${pct}%"></div></div><span>${escapeHtml(s.status)}</span><strong style="text-align:right;">${s.durationMs}ms</strong></div>`;
+      }).join('')}
+    `;
+  } catch (err) {
+    showToast(err.message || '读取链路详情失败', 'error');
+  }
+}
+
+async function loadLogs() {
+  try {
+    const qs = new URLSearchParams({
+      level: $('#ops-logs-level')?.value || '',
+      traceId: ($('#ops-logs-trace')?.value || '').trim(),
+      q: ($('#ops-logs-q')?.value || '').trim(),
+      limit: '100',
+    });
+    const res = await opsFetch(`/api/ops/logs?${qs.toString()}`);
+    const d = res?.data || res || {};
+    const logs = Array.isArray(d.logs) ? d.logs : [];
+    const meta = $('#ops-logs-meta');
+    if (meta) meta.textContent = `命中 ${logs.length} 条 / 缓冲 ${d.totalBuffered || 0} 条`;
+    const box = $('#ops-logs-list');
+    if (!box) return;
+    box.innerHTML = logs.length ? logs.map((row) => {
+      const cls = row.level === 'error' ? 'is-error' : (row.level === 'warn' ? 'is-warn' : '');
+      return `<div class="log-line ${cls}">${escapeHtml(JSON.stringify(row))}</div>`;
+    }).join('') : '<div class="log-line">未检索到匹配日志</div>';
+  } catch (err) {
+    showToast(err.message || '检索日志失败', 'error');
+  }
+}
+
+async function loadCaches() {
+  try {
+    const qs = new URLSearchParams();
+    const dom = $('#ops-cache-domain')?.value || '';
+    const tslug = ($('#ops-cache-tenant')?.value || '').trim();
+    if (dom) qs.set('domain', dom);
+    if (tslug) qs.set('tenantSlug', tslug);
+    const res = await opsFetch(`/api/ops/caches?${qs.toString()}`);
+    const d = res?.data || res || {};
+    const sum = d.summary || {};
+    const sumEl = $('#ops-cache-summary');
+    if (sumEl) sumEl.textContent = `${sum.totalEntries || 0} 条 · 命中 ${sum.totalHits || 0} 次 · 已省 ¥${Number(sum.totalSavedYuan || 0).toFixed(4)}`;
+    const entries = Array.isArray(d.entries) ? d.entries : [];
+    const tbody = $('#ops-caches-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = entries.length ? entries.map((e) => `
+      <tr>
+        <td class="ops-cache-key">${escapeHtml(e.cacheKey)}</td>
+        <td><code>${escapeHtml(e.domain)}</code></td>
+        <td>${escapeHtml(e.tenantSlug)}</td>
+        <td class="col-num">${e.hitCount}</td>
+        <td class="col-num">${formatExactCostYuan(e.savedCostYuan)}</td>
+        <td>${escapeHtml(formatDateTime(e.expiresAt))}</td>
+        <td class="col-actions"><button type="button" class="btn btn--danger-soft btn--xs" data-purge-key="${escapeHtml(e.cacheKey)}">失效</button></td>
+      </tr>
+    `).join('') : '<tr><td colspan="7" class="table-empty">当前筛选下无活跃语义缓存（去展厅发一句提问或拉取商品即产生）</td></tr>';
+  } catch (err) {
+    showToast(err.message || '加载缓存视图失败', 'error');
+  }
+}
+
+async function loadAuditLogs() {
+  try {
+    const res = await opsFetch('/api/ops/audit-logs?limit=50');
+    const logs = res?.data?.logs || res?.logs || [];
+    const tbody = $('#ops-audit-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = logs.length ? logs.map((l) => `
+      <tr>
+        <td>${escapeHtml(formatDateTime(l.createdAt))}</td>
+        <td>${escapeHtml(l.actorPhoneMasked || l.actorUserId || '--')} <span class="pill pill--neutral">${escapeHtml(l.actorRole || '--')}</span></td>
+        <td><code>${escapeHtml(l.action)}</code></td>
+        <td>${escapeHtml(l.targetType)}:${escapeHtml(l.targetId)}</td>
+        <td><code>${escapeHtml(l.traceId || '--')}</code></td>
+      </tr>
+    `).join('') : '<tr><td colspan="5" class="table-empty">暂无审计记录</td></tr>';
+  } catch (err) {
+    showToast(err.message || '加载审计日志失败', 'error');
+  }
 }
 
 /* ==================== 数据加载与租户变更 ==================== */
@@ -1239,6 +1426,73 @@ function bindEvents() {
   $('#ops-modal')?.addEventListener('click', (ev) => {
     if (ev.target === ev.currentTarget) closeConfirmModal(false);
   });
+
+  // v2.2 运维进阶面板事件
+  $('#ops-tokens-refresh')?.addEventListener('click', loadTokenEconomics);
+  $('#ops-budget-tbody')?.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-budget-tenant]');
+    if (!btn) return;
+    const tid = btn.dataset.budgetTenant;
+    const cur = Number(btn.dataset.budgetLimit) || 500000;
+    const next = cur >= 1000000 ? 500000 : cur + 200000;
+    const ok = await openConfirmModal({
+      title: '调整月度 Token 预算上限',
+      desc: `将该租户月度 Token 上限由 ${cur} 调整为 ${next}？超出阈值将自动触发 L0/L1 零成本降级保活。`,
+      confirmText: '确认更新',
+    });
+    if (!ok) return;
+    try {
+      await opsFetch(`/api/ops/tenants/${encodeURIComponent(tid)}/budget`, {
+        method: 'PUT',
+        body: JSON.stringify({ monthlyTokenLimit: next }),
+      });
+      showToast('租户预算上限已更新并记录审计日志', 'success');
+      await loadTokenEconomics();
+    } catch (err) {
+      showToast(err.message || '更新预算失败', 'error');
+    }
+  });
+  $('#ops-traces-refresh')?.addEventListener('click', loadTraces);
+  $('#ops-trace-slow-only')?.addEventListener('change', loadTraces);
+  $('#ops-traces-tbody')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-trace-id]');
+    if (btn) loadTraceWaterfall(btn.dataset.traceId);
+  });
+  $('#ops-logs-filter-form')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    loadLogs();
+  });
+  $('#ops-cache-refresh')?.addEventListener('click', loadCaches);
+  $('#ops-cache-purge-all')?.addEventListener('click', async () => {
+    const domain = $('#ops-cache-domain')?.value || null;
+    const tenantSlug = ($('#ops-cache-tenant')?.value || '').trim() || null;
+    try {
+      const res = await opsFetch('/api/ops/caches/purge', {
+        method: 'POST',
+        body: JSON.stringify({ domain, tenantSlug }),
+      });
+      const deleted = res?.data?.deleted ?? res?.deleted ?? 0;
+      showToast(`已精准失效 ${deleted} 条语义缓存`, 'success');
+      await loadCaches();
+    } catch (err) {
+      showToast(err.message || '清理缓存失败', 'error');
+    }
+  });
+  $('#ops-caches-tbody')?.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-purge-key]');
+    if (!btn) return;
+    try {
+      await opsFetch('/api/ops/caches/purge', {
+        method: 'POST',
+        body: JSON.stringify({ cacheKey: btn.dataset.purgeKey }),
+      });
+      showToast('已失效指定语义缓存键', 'success');
+      await loadCaches();
+    } catch (err) {
+      showToast(err.message || '失效缓存失败', 'error');
+    }
+  });
+  $('#ops-audit-refresh')?.addEventListener('click', loadAuditLogs);
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && !$('#ops-modal').hidden) {
       closeConfirmModal(false);

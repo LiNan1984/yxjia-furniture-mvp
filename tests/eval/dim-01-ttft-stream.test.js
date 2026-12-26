@@ -359,7 +359,7 @@ test('D01-12 并发两个 SSE 流均完整收到 done，traceId 互不串', asyn
 });
 
 test('D01-13 假模型路径 done.fallback=true 且 provider=tenant_guide_engine', async () => {
-  const r = await collectStream({ message: '我想看看沙发' });
+  const r = await collectStream({ message: '我想看看适合客厅放的新中式实木沙发款式' });
   const done = doneOf(r.events);
   expect(done.fallback).toBe(true);
   expect(done.metrics.provider).toBe('tenant_guide_engine');
