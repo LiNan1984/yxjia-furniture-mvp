@@ -146,7 +146,6 @@ jobs:
           npx playwright test "${SUITES[@]}" \
             --workers=1 \
             --trace=retain-on-failure \
-            --screenshot=only-on-failure \
             --reporter=list,html
 
       - name: 上传失败 Trace / 截图与测试报告 Artifact

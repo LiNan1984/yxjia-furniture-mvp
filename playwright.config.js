@@ -15,6 +15,7 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     baseURL: 'http://127.0.0.1:3000',
+    screenshot: 'only-on-failure',
   },
   ...(skipWebServer ? {} : {
     webServer: {
